@@ -1,22 +1,22 @@
 name: Bug report
-description: Something does not work as expected.
+description: Report a bug or broken behavior.
 labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Do not include passwords, tokens, cookies, signed stream URLs or certificates.
+      value: Never include passwords, tokens, cookies, signed stream URLs or certificates.
   - type: input
     id: version
     attributes:
       label: App version
-      description: Tweaks > About, for example 1.0 (13).
+      description: Tweaks › About on iPhone and iPad (like 1.0 (1)), or Settings on Apple TV (1.0 (0)).
     validations:
       required: true
   - type: input
     id: device
     attributes:
-      label: Device and iOS version
-      placeholder: iPhone 15, iOS 27.0.1
+      label: Device and OS version
+      placeholder: iPhone 15, iOS 27.0.1 or Apple TV 4K, tvOS 26.1
     validations:
       required: true
   - type: dropdown
@@ -52,7 +52,7 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Open a live stream
-        2. Tap ...
+        2. Tap the player controls
     validations:
       required: true
   - type: textarea
@@ -71,7 +71,7 @@ body:
     attributes:
       label: Local diagnostics (optional)
       description: >-
-        In Tweaks > Local diagnostics, turn on Local playback diagnostics, reproduce the problem, then tap
-        Share local diagnostics and paste the text here. It contains playback events only and never leaves
-        your phone unless you share it.
+        On iPhone or iPad, open Tweaks › Local diagnostics and enable Local playback diagnostics.
+        Reproduce the bug, tap Share local diagnostics and paste the output here.
+        The export holds playback events only. It stays on your device until you share it.
       render: json

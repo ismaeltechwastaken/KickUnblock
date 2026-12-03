@@ -126,16 +126,28 @@ def package(app, sdk, output, build, sdk_archive=None):
     dependencies.verify_signature(sdk)
     retained = verify_retained_sdk(vendor, framework)
     binaries = ["KickUnblock", "Frameworks/AmazonIVSPlayer.framework/AmazonIVSPlayer"]
+    if macho_inventory(original_files) != set(binaries):
+        raise ValueError("Unexpected Mach-O inventory")
+    extra = {"sdk_version": version, "sdk_team": "94KV3E626L", "sdk_retained_files": retained,
+             "sdk_archive_sha256": dependencies.SDK_SHA256, "sdk_archive_url": dependencies.SDK_URL,
+             "sdk_privacy_sha256": retained["PrivacyInfo.xcprivacy"]}
+    return stage_unsigned(app, info, binaries, output, build, "KickUnblock-unsigned.ipa", extra, watched=[sdk])
+
+
+def macho_inventory(app_files):
     macho_magic = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
                    b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
     found = set()
-    for name, path in original_files.items():
+    for name, path in app_files.items():
         with path.open("rb") as stream:
             if stream.read(4) in macho_magic:
                 found.add(name)
-    if found != set(binaries):
-        raise ValueError("Unexpected Mach-O inventory")
-    before_app, before_sdk = snapshot(app), snapshot(sdk)
+    return found
+
+
+def stage_unsigned(app, info, binaries, output, build, ipa_name, extra, watched=()):
+    before_app = snapshot(app)
+    before_watched = [snapshot(w) for w in watched]
     code = {name: text_hash(app / name) for name in binaries}
     with tempfile.TemporaryDirectory(prefix="release-stage-", dir=output.parent) as tmp:
         work = Path(tmp)
@@ -161,16 +173,13 @@ def package(app, sdk, output, build, sdk_archive=None):
             if text_hash(staged / name) != code[name]:
                 raise ValueError("Executable code bytes changed during signature removal")
             require_unsigned(staged / name)
-        if snapshot(app) != before_app or snapshot(sdk) != before_sdk:
+        if snapshot(app) != before_app or [snapshot(w) for w in watched] != before_watched:
             raise ValueError("Input app or SDK changed during packaging")
-        ipa = work / "KickUnblock-unsigned.ipa"
+        ipa = work / ipa_name
         write_zip(work / "Payload", ipa)
         verify_zip(ipa, work / "Payload")
         report = {"verified": True, "bundle_id": info["CFBundleIdentifier"], "build": build,
-                  "minimum_os": info["MinimumOSVersion"], "platform": info["DTPlatformName"],
-                  "sdk_version": version, "sdk_team": "94KV3E626L", "sdk_retained_files": retained,
-                  "sdk_archive_sha256": dependencies.SDK_SHA256, "sdk_archive_url": dependencies.SDK_URL,
-                  "sdk_privacy_sha256": retained["PrivacyInfo.xcprivacy"],
+                  "minimum_os": info["MinimumOSVersion"], "platform": info["DTPlatformName"], **extra,
                   "code_text_sha256": code, "source_inputs_unchanged": True,
                   "staged_files_sha256": snapshot(staged), "ipa_sha256": sha(ipa), "ipa_bytes": ipa.stat().st_size,
                   "limits": ["Unsigned; manual signing/install required.",
@@ -182,16 +191,48 @@ def package(app, sdk, output, build, sdk_archive=None):
     return report
 
 
+def package_tv(app, output, build):
+    app, output = Path(app).resolve(), Path(output).absolute()
+    if output.exists() or output.is_symlink():
+        raise ValueError("Output already exists; refusing replacement")
+    if app == output or app in output.resolve().parents:
+        raise ValueError("Output cannot be inside an input")
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    if (info.get("DTPlatformName") != "appletvos" or info.get("CFBundleIdentifier") != "dev.ismaeltech.kickunblocktv"
+            or info.get("MinimumOSVersion") != "26.0" or info.get("CFBundleVersion") != build
+            or info.get("CFBundleExecutable") != "KickUnblockTV"):
+        raise ValueError("Expected tvOS device app identity, build and minimum tvOS 26.0")
+    original_files = files(app)
+    main_executable = app / "KickUnblockTV"
+    if (not main_executable.is_file() or main_executable.is_symlink()
+            or not (main_executable.stat().st_mode & 0o100)):
+        raise ValueError("Main executable permission is missing or invalid")
+    if any(name.endswith((".mobileprovision", ".p12", ".p8", ".pem", ".key")) for name in original_files):
+        raise ValueError("Signing/credential file in app; refusing unsigned packaging")
+    if (app / "Frameworks").exists():
+        raise ValueError("Unexpected embedded framework")
+    binaries = ["KickUnblockTV"]
+    if macho_inventory(original_files) != set(binaries):
+        raise ValueError("Unexpected Mach-O inventory")
+    return stage_unsigned(app, info, binaries, output, build, "KickUnblockTV-unsigned.ipa", {"embedded_frameworks": []})
+
+
 def main():
     parser = argparse.ArgumentParser(description="Package an unsigned IPA.")
     parser.add_argument("--app", required=True, type=Path)
-    parser.add_argument("--sdk", required=True, type=Path)
-    parser.add_argument("--sdk-archive", required=True, type=Path, help="Original hash-pinned public SDK ZIP")
+    parser.add_argument("--platform", choices=["ios", "tvos"], default="ios")
+    parser.add_argument("--sdk", type=Path)
+    parser.add_argument("--sdk-archive", type=Path, help="Original hash-pinned public SDK ZIP")
     parser.add_argument("--output", required=True, type=Path, help="New output directory; parent must exist")
     parser.add_argument("--build", required=True, help="Expected CFBundleVersion")
     args = parser.parse_args()
     try:
-        report = package(args.app, args.sdk, args.output, args.build, args.sdk_archive)
+        if args.platform == "tvos":
+            report = package_tv(args.app, args.output, args.build)
+        else:
+            if args.sdk is None:
+                raise ValueError("--sdk is required for iOS")
+            report = package(args.app, args.sdk, args.output, args.build, args.sdk_archive)
     except (ValueError, OSError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
         parser.exit(1, "Packaging failed: " + type(error).__name__ + "; inspect inputs locally.\n")
     print(json.dumps({key: report[key] for key in ("verified", "build", "ipa_sha256", "ipa_bytes")}, sort_keys=True))

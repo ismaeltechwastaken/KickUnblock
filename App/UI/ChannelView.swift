@@ -12,6 +12,8 @@ struct ChannelView: View {
     @State private var clips: [ClipItem] = []
     @State private var clipCursor: String?
     @State private var listError: String?
+    @State private var vodError: String?
+    @State private var vodRequest: UUID?
 
     enum Segment: String, CaseIterable { case live = "Live", vods = "VODs", clips = "Clips" }
 
@@ -46,7 +48,26 @@ struct ChannelView: View {
         .task { await load() }
         .task(id: segment) { await loadSegment() }
         .onAppear { model.visibleChannel = slug }
-        .onDisappear { if model.visibleChannel == slug { model.visibleChannel = nil } }
+        .onDisappear {
+            vodRequest = nil
+            if model.visibleChannel == slug { model.visibleChannel = nil }
+        }
+        .alert("Can't play", isPresented: Binding(get: { vodError != nil }, set: { if !$0 { vodError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(vodError ?? "")
+        }
+    }
+
+    private func playVOD(_ v: VODItem, _ d: ChannelDetail) {
+        let request = UUID()
+        vodRequest = request
+        Task {
+            let url = try? await model.vodURL(v, slug: d.slug, channelID: d.channelID)
+            guard vodRequest == request else { return }
+            vodRequest = nil
+            if let url { session.play(Play.vod(v, channel: d, url: url)) } else { vodError = "This video is currently unavailable." }
+        }
     }
 
     private func header(_ d: ChannelDetail) -> some View {
@@ -94,7 +115,7 @@ struct ChannelView: View {
         if let listError { ErrorBox(text: listError) { Task { await loadSegment() } } }
         LazyVStack(spacing: 14) {
             ForEach(vods) { v in
-                Button { session.play(Play.vod(v, channel: d)) } label: {
+                Button { playVOD(v, d) } label: {
                     MediaRow(title: v.title, thumb: v.thumbnailURL, duration: v.duration,
                              subtitle: [v.startedAt.map { $0.formatted(date: .abbreviated, time: .omitted) },
                                         v.views.map { "\(DisplayFormat.compactCount($0)) views" }].compactMap { $0 }.joined(separator: " · "))

@@ -39,6 +39,7 @@ struct ChatView: View {
     }
 
     private var spacing: ChatSpacing { ChatSpacing(rawValue: spacingRaw) ?? .comfortable }
+    private var canSend: Bool { allowSending && !vm.isReplay && selectedSendPath != nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,7 +53,8 @@ struct ChatView: View {
                                     animateEmotes: animateEmotes && !energy.constrained,
                                     subBadges: vm.subBadges, badgeImages: vm.badgeImages,
                                     style: style, sevenTVBadge: style?.badge.flatMap { vm.cosmeticBadgeImages[$0.id] },
-                                    onBlock: isOwn(m) ? nil : { vm.block(user: $0) })
+                                    onBlock: isOwn(m) ? nil : { vm.block(user: $0) },
+                                    onReply: canSend ? { reply($0) } : nil)
                                 .padding(.vertical, spacing.rowPadding)
                                 .padding(.horizontal, 10)
                                 .background(isOwn(m) ? ThemeReader().accent.opacity(0.12) : Color.clear)
@@ -75,17 +77,20 @@ struct ChatView: View {
                     }
                 }
             }
-            if allowSending && !vm.isReplay && selectedSendPath != nil { composer }
+            if canSend { composer }
         }
         .background(transparent ? Color.clear : ThemeReader().background)
         .themedControlTint()
-        .sheet(item: $composerSheet) { sheet in
+        .sheet(item: $composerSheet, onDismiss: {
+            if vm.sendError?.challenge != nil { vm.sendError = nil }
+            Task { await vm.refreshViewer(web: web) }
+        }) { sheet in
             switch sheet {
             case .web(let target):
                 KickWebSheet(title: "kick.com", url: target.url).environmentObject(web)
                     .themedControlTint()
             case .emotes:
-                EmoteDrawer(slug: vm.channelSlug, thirdParty: vm.thirdPartyEmotes, recents: $recents) { insert($0) }
+                EmoteDrawer(slug: vm.channelSlug, thirdParty: vm.emotes, recents: $recents) { insert($0) }
                     .environmentObject(model)
                     .presentationDetents([.fraction(0.45), .large])
                     .presentationDragIndicator(.visible)
@@ -109,12 +114,9 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let e = vm.sendError {
-                Text(e).font(.caption2).foregroundStyle(.orange).lineLimit(2)
-                if let u = web.lastError?.webViewURL {
-                    Button("Open in web view") { composerSheet = .web(WebTarget(url: u)) }.font(.caption2.weight(.semibold))
-                }
-            }
+            if let e = vm.sendError { sendErrorToast(e) }
+            roomModes
+            if let r = vm.replyingTo { replyBar(r) }
             if !recents.quick.isEmpty { quickEmotes }
             HStack(spacing: 8) {
                 identityButton
@@ -143,6 +145,100 @@ struct ChatView: View {
             }
         }
         .padding(8)
+        .animation(.easeOut(duration: 0.2), value: vm.sendError)
+        .task(id: vm.channelSlug) {
+            if let slug = vm.channelSlug { await model.prefetchEmotes(slug: slug, recents: recents.items) }
+        }
+        .task(id: "\(vm.channelSlug ?? ""):\(web.identity?.id ?? 0)") { await vm.refreshViewer(web: web) }
+    }
+
+    private func replyBar(_ r: ChatReplyTarget) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrowshape.turn.up.left.fill").font(.caption2).foregroundStyle(ThemeReader().accentText)
+            Text("Replying to \(r.username)").font(.caption.weight(.semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+            Button { vm.replyingTo = nil } label: {
+                Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(.kuSecondary)
+                    .frame(width: 32, height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel reply")
+        }
+        .padding(.leading, 10)
+        .background(ThemeReader().surface, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier("chat-replying")
+    }
+
+    private func reply(_ target: ChatReplyTarget) {
+        vm.replyingTo = target
+        composerFocused = true
+    }
+
+    private func sendErrorToast(_ e: ChatViewModel.SendNotice) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(KickChatSendError.title).font(.caption.weight(.bold))
+            Text(e.text).font(.caption2).foregroundStyle(.kuSecondary).fixedSize(horizontal: false, vertical: true)
+            if let challenge = e.challenge {
+                Button("Open in web view") { composerSheet = .web(WebTarget(url: challenge)) }.font(.caption2.weight(.semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8).padding(.leading, 14).padding(.trailing, 8)
+        .background(ThemeReader().surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2).fill(Color(red: 0.996, green: 0.388, blue: 0.004)).frame(width: 4).padding(.vertical, 6).padding(.leading, 4)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { vm.sendError = nil }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat-send-error")
+        .task(id: e.id) {
+            guard e.challenge == nil else { return }
+            do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+            if vm.sendError?.id == e.id { vm.sendError = nil }
+        }
+    }
+
+    @ViewBuilder private var roomModes: some View {
+        if let s = vm.roomSettings {
+            let status = selectedSendPath == .webSession ? vm.viewerStatus : nil
+            let wait = status?.followWait(s)
+            let canFollow = s.followersOnlySeconds != nil && status.map { !$0.isFollowing && !$0.isPrivileged } == true
+            let modes = ChatModeChip.modes(s)
+            if !modes.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(modes) { $0 }
+                        if canFollow {
+                            Button { Task { await vm.follow(web: web) } } label: {
+                                Label { Text("Follow") } icon: {
+                                    Image("ChatModeFollowers").resizable().renderingMode(.template).scaledToFit().frame(width: 12, height: 12)
+                                }
+                                .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .foregroundStyle(ThemeReader().onAccent)
+                                    .background(ThemeReader().accent, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isFollowing)
+                            .accessibilityIdentifier("chat-follow")
+                        }
+                    }
+                }
+                .task(id: wait.map { Int($0) }) {
+                    guard let wait else { return }
+                    do { try await Task.sleep(nanoseconds: UInt64((wait + 1) * 1_000_000_000)) } catch { return }
+                    await vm.refreshViewer(web: web)
+                }
+                if wait != nil, let need = s.followersOnlySeconds {
+                    Text(KickChatSendError.followCooldown(seconds: need))
+                        .font(.caption2).foregroundStyle(.kuSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat-follow-wait")
+                }
+            }
+        }
     }
 
     private var quickEmotes: some View {
@@ -180,6 +276,7 @@ struct ChatView: View {
     private func insert(_ e: PickerEmote) {
         guard !e.locked else { return }
         vm.draft = PickerEmote.insert(e, into: vm.draft)
+        vm.pickedEmotes.append(e)
         recents.record(e)
         recents.save()
     }
@@ -189,6 +286,33 @@ struct ChatView: View {
         web.lastError = nil
         let path = preferredSendPath
         Task { await vm.send(web: web, auth: auth, preferred: path) }
+    }
+}
+
+struct ChatModeChip: View, Identifiable {
+    let id: String
+    let icon: String
+    let text: String
+
+    static func modes(_ s: ChatRoomSettings) -> [ChatModeChip] {
+        var out: [ChatModeChip] = []
+        if let slow = s.slowModeSeconds, slow > 0 { out.append(ChatModeChip(id: "slow", icon: "ChatModeSlow", text: "Slow mode activated")) }
+        if s.followersOnlySeconds != nil { out.append(ChatModeChip(id: "followers", icon: "ChatModeFollowers", text: "Followers only")) }
+        if s.subscribersOnly { out.append(ChatModeChip(id: "subscribers", icon: "ChatModeSubscribers", text: "Subscribers only")) }
+        if s.emotesOnly { out.append(ChatModeChip(id: "emotes", icon: "ChatModeEmotes", text: "Emotes only")) }
+        return out
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(icon).resizable().renderingMode(.template).scaledToFit().frame(width: 12, height: 12)
+            Text(text).font(.caption.weight(.medium)).lineLimit(1)
+        }
+        .foregroundStyle(.kuSecondary)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(ThemeReader().surface, in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat-mode-\(id)")
     }
 }
 
@@ -203,8 +327,10 @@ struct ChatRow: View {
     var style: ChatUserStyle?
     var sevenTVBadge: UIImage?
     var onBlock: ((String) -> Void)?
+    var onReply: ((ChatReplyTarget) -> Void)?
     @ScaledMetric(relativeTo: .body) private var scaledBodyReference = 17.0
     @State private var images: [URL: UIImage] = [:]
+    @State private var failed: Set<URL> = []
     @State private var showBadgeInfo = false
 
     private var metrics: ChatAccessibilityMetrics {
@@ -249,6 +375,9 @@ struct ChatRow: View {
                 withAnimation(.easeInOut(duration: 0.15)) { showBadgeInfo.toggle() }
             }
             .contextMenu {
+                if let onReply, let target = message.replyTarget {
+                    Button { onReply(target) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                }
                 if let onBlock {
                     Button(role: .destructive) { onBlock(message.username) } label: {
                         Label("Block \(message.username)", systemImage: "nosign")
@@ -257,6 +386,7 @@ struct ChatRow: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityText)
+            .accessibilityAction(named: "Reply") { if let target = message.replyTarget { onReply?(target) } }
             .accessibilityAction(named: "Block \(message.username)") { onBlock?(message.username) }
         }
     }
@@ -309,17 +439,25 @@ struct ChatRow: View {
             case .emote(let base, let overlays):
                 if let img = still(base, overlays, height: metrics.emoteHeight) {
                     t = t + Text(Image(uiImage: img))
-                } else {
+                } else if failed.contains(base.url) {
                     t = t + Text(([base] + overlays).map(\.name).joined(separator: " ")).foregroundColor(Color.kuSecondary)
+                } else {
+                    t = t + Self.placeholder
                 }
             }
         }
         return t
     }
 
+    private static let placeholder = Text(Image(systemName: "square.fill")).foregroundColor(Color.white.opacity(0.06))
+
+    private func image(_ e: ChatEmote) -> UIImage? {
+        images[e.url] ?? EmoteDataCache.shared.cached(key: EmoteCacheKey.make(url: e.url, provider: e.provider))?.still
+    }
+
     private func still(_ base: ChatEmote, _ overlays: [ChatEmote], height h: Double) -> UIImage? {
-        guard let bottom = images[base.url] else { return nil }
-        let layers = ([bottom] + overlays.compactMap { images[$0.url] }).map { $0.scaled(toHeight: h) }
+        guard let bottom = image(base) else { return nil }
+        let layers = ([bottom] + overlays.compactMap(image)).map { $0.scaled(toHeight: h) }
         guard layers.count > 1 else { return layers[0] }
         let w = layers.map(\.size.width).max() ?? 0
         return UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in
@@ -327,29 +465,10 @@ struct ChatRow: View {
         }
     }
 
-    private enum Token: Identifiable {
-        case word(Int, String)
-        case emote(Int, ChatEmote, [ChatEmote])
-        var id: Int { switch self { case .word(let i, _), .emote(let i, _, _): i } }
-    }
-
-    private var tokens: [Token] {
-        var out: [Token] = []
-        for piece in ChatSegment.stacked(message.segments) {
-            switch piece {
-            case .text(let s):
-                for w in s.split(separator: " ", omittingEmptySubsequences: true) { out.append(.word(out.count, String(w))) }
-            case .emote(let base, let overlays):
-                out.append(.emote(out.count, base, overlays))
-            }
-        }
-        return out
-    }
-
     private var flowLine: some View {
         FlowLayout(spacing: metrics.messageFontSize * 0.28, lineSpacing: 2) {
             header
-            ForEach(tokens) { token in
+            ForEach(ChatFlowToken.tokens(message.segments)) { token in
                 switch token {
                 case .word(_, let w): Text(w)
                 case .emote(_, let base, let overlays):
@@ -376,8 +495,10 @@ struct ChatRow: View {
             case .emote(let base, let overlays):
                 if let img = still(base, overlays, height: lineHeight) {
                     t = t + Text(Image(uiImage: img)).baselineOffset(-replyFontSize * 0.2)
-                } else {
+                } else if failed.contains(base.url) {
                     t = t + Text(([base] + overlays).map(\.name).joined(separator: " "))
+                } else {
+                    t = t + Self.placeholder
                 }
             }
         }
@@ -391,20 +512,11 @@ struct ChatRow: View {
             switch seg {
             case .text: continue
             case .emote(_, let url, let provider), .overlay(_, let url, let provider):
-                if images[url] == nil, let img = await EmoteDataCache.shared.image(for: url, provider: provider) {
-                    images[url] = img
-                }
+                guard images[url] == nil else { continue }
+                if let img = await EmoteDataCache.shared.image(for: url, provider: provider) { images[url] = img; failed.remove(url) } else { failed.insert(url) }
             }
         }
     }
 
     private func loadStills() async { await loadStills(message.segments) }
-}
-
-extension UIImage {
-    func scaled(toHeight h: Double) -> UIImage {
-        guard size.height > 0 else { return self }
-        let w = size.width * h / size.height
-        return UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in draw(in: CGRect(x: 0, y: 0, width: w, height: h)) }
-    }
 }

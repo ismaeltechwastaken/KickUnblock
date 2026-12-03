@@ -122,15 +122,16 @@ enum Play {
     static func live(_ c: ChannelDetail) -> NowPlaying {
         NowPlaying(kind: .live, title: c.title ?? c.displayName, channelSlug: c.slug, channelName: c.displayName,
                    streamURL: c.hlsURL, embedSlug: c.slug, thumbnailURL: c.thumbnailURL, artworkURL: c.avatarURL, chat: c.chatTarget,
-                   savedItem: c.asSaved, liveStartedAt: c.startedAt)
+                   savedItem: c.asSaved, liveStartedAt: c.startedAt, liveStreamID: c.livestreamID)
     }
 
-    static func vod(_ v: VODItem, channel c: ChannelDetail, at offset: Double = 0) -> NowPlaying {
-        NowPlaying(kind: .vod, title: v.title, channelSlug: c.slug, channelName: c.displayName, streamURL: v.sourceURL,
+    static func vod(_ v: VODItem, channel c: ChannelDetail, at offset: Double = 0, url: URL? = nil) -> NowPlaying {
+        let source = url ?? v.sourceURL
+        return NowPlaying(kind: .vod, title: v.title, channelSlug: c.slug, channelName: c.displayName, streamURL: source,
                    embedSlug: nil, startOffset: offset, thumbnailURL: v.thumbnailURL, artworkURL: c.avatarURL, chat: nil,
                    savedItem: SavedClip(id: "vod:\(v.uuid ?? String(v.id))", kind: .vod, title: v.title, channelSlug: c.slug,
                                         channelName: c.displayName, thumbnailURL: v.thumbnailURL?.absoluteString, artworkURL: c.avatarURL?.absoluteString,
-                                        playbackURL: v.sourceURL?.absoluteString, videoUUID: v.uuid, duration: v.duration),
+                                        playbackURL: source?.absoluteString, videoUUID: v.uuid, duration: v.duration),
                    knownDuration: v.duration,
                    vodReplay: VODChatReplayTarget.make(vod: v, channel: c))
     }

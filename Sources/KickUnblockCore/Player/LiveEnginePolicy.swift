@@ -80,13 +80,11 @@ public enum LiveEdgePolicy {
 public enum LiveEngine: Equatable, Sendable {
     case ivs
     case airPlayHandoff
-    case avPlayerFallback
     case recording
 }
 
 public enum LiveEnginePolicy {
-    public static func engine(sdkAvailable: Bool, airPlayActive: Bool) -> LiveEngine {
-        guard sdkAvailable else { return .avPlayerFallback }
-        return airPlayActive ? .airPlayHandoff : .ivs
+    public static func engine(airPlayActive: Bool) -> LiveEngine {
+        airPlayActive ? .airPlayHandoff : .ivs
     }
 }

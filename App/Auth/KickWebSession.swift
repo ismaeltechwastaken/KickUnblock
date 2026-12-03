@@ -37,6 +37,11 @@ final class KickWebSession: ObservableObject {
         refreshTask = nil
     }
 
+    func presenceHeaders() async -> [String: String] {
+        let cookies = await readCookies(for: KickAccountRequest.identityURL)
+        return KickSessionCookies.isSignedIn(cookies) ? KickSessionCookies.headers(cookies) : [:]
+    }
+
     private func readCookies(for url: URL) async -> [WebCookie] {
         let host = url.host?.lowercased() ?? ""
         let all = await store.allCookies()
@@ -132,17 +137,39 @@ final class KickWebSession: ObservableObject {
         return data
     }
 
-    func sendMessage(_ text: String, chatroomID: Int, channelSlug: String? = nil) async throws {
+    func sendMessage(_ text: String, chatroomID: Int, channelSlug: String? = nil, replyTo: ChatReplyTarget? = nil) async throws {
         do {
             let version = generation
             await refresh()
             let url = KickAccountEndpoint.sendMessage(chatroomID: chatroomID).url
             let cookies = await readCookies(for: url)
             try requireAuthority(cookies, version: version)
-            let r = try KickAccountRequest.sendMessage(text, chatroomID: chatroomID, channelSlug: channelSlug,
+            let r = try KickAccountRequest.sendMessage(text, chatroomID: chatroomID, channelSlug: channelSlug, replyTo: replyTo,
                                                        cookies: cookies, userAgent: KickWebClient.userAgent)
             _ = try await authenticated(r, page: channelSlug.map(KickAccountEndpoint.channelPage) ?? url)
         } catch let e as KickAccountError { lastError = e; throw e }
+    }
+
+    func viewerStatus(slug: String) async throws -> ChannelViewerStatus {
+        let e = KickAccountEndpoint.viewerStatus(slug: slug)
+        guard let s = ChannelViewerStatus.parse(try await request(e.url, page: KickAccountEndpoint.channelPage(slug))) else {
+            throw KickAccountError.decoding
+        }
+        return s
+    }
+
+    func follow(slug: String) async throws {
+        let e = KickAccountEndpoint.follow(slug: slug)
+        let page = KickAccountEndpoint.channelPage(slug)
+        do { _ = try await request(e.url, method: e.method, referer: page, page: page.appendingPathComponent("about")) }
+        catch KickAccountError.decoding { return }
+        catch let e as KickAccountError { lastError = e; throw e }
+    }
+
+    func emoteSets(slug: String, isSubscriber: Bool) async throws -> KickEmoteSets {
+        let data = try await request(KickAccountEndpoint.emotes(slug: slug).url, page: KickAccountEndpoint.channelPage(slug))
+        guard let sets = KickEmoteSets.parse(data, slug: slug, isSubscriber: isSubscriber) else { throw KickAccountError.decoding }
+        return sets
     }
 
     func importFollows(into model: AppModel) async -> Int {
@@ -279,7 +306,7 @@ struct KickWebSheet: View {
                         onBlockedProvider: { blockedProvider = $0 })
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .top) {
-                    if let error = web.lastError {
+                    if let error = web.lastError, error.webViewURL == nil {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                                 .font(.footnote).foregroundStyle(.orange)

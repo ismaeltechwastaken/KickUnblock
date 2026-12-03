@@ -67,6 +67,7 @@ public enum KickPusherEvents {
     public static let subscription = #"App\Events\SubscriptionEvent"#
     public static let giftedSubscriptions = #"App\Events\GiftedSubscriptionsEvent"#
     public static let streamHost = #"App\Events\StreamHostEvent"#
+    public static let chatroomUpdated = #"App\Events\ChatroomUpdatedEvent"#
 
     struct Message: Decodable {
         let id: String
@@ -123,17 +124,19 @@ public enum KickPusherEvents {
             return .userBanned(userID: x?.user?.id, username: x?.user?.username)
         case chatroomClear:
             return .cleared
+        case chatroomUpdated:
+            return .roomUpdated
         case subscription:
             guard let x = try? dec.decode(Sub.self, from: d), let u = x.username else { return nil }
-            let months = (x.months ?? 1) > 1 ? " for \(x.months!) months" : ""
-            return .system(id: "sub-\(u)-\(x.months ?? 1)-\(data.hashValue)", text: "\(u) subscribed\(months)")
+            let m = x.months ?? 1
+            return .system(id: "sub-\(u)-\(m)-\(data.hashValue)", text: "\(u) has subscribed for \(m) month\(m == 1 ? "" : "s")")
         case giftedSubscriptions:
             guard let x = try? dec.decode(Gift.self, from: d) else { return nil }
             let n = x.gifted_usernames?.count ?? 0
-            return .system(id: "gift-\(data.hashValue)", text: "\(x.gifter_username ?? "Someone") gifted \(n) sub\(n == 1 ? "" : "s")")
+            return .system(id: "gift-\(data.hashValue)", text: "\(x.gifter_username ?? "Someone") has gifted \(n) sub\(n == 1 ? "" : "s")")
         case streamHost:
             guard let x = try? dec.decode(Host.self, from: d), let h = x.host_username else { return nil }
-            return .system(id: "host-\(data.hashValue)", text: "\(h) is hosting with \(x.number_viewers ?? 0) viewers")
+            return .system(id: "host-\(data.hashValue)", text: "\(h) has hosted with \(x.number_viewers ?? 0) viewers")
         default:
             return nil
         }

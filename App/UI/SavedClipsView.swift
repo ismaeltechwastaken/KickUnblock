@@ -70,7 +70,7 @@ struct SavedClipsView: View {
     private func play(_ s: SavedClip) async {
         error = nil
         var url = s.playbackURL.flatMap(URL.init(string:))
-        if s.kind == .vod, let uuid = s.videoUUID, let fresh = try? await model.vodSource(uuid: uuid) { url = fresh }
+        if s.kind == .vod, let uuid = s.videoUUID, let fresh = try? await model.savedVODURL(slug: s.channelSlug, uuid: uuid) { url = fresh }
         guard let url else { error = "No playback link for this item."; return }
         let artworkURL = ImageURLSanitizer.url(from: s.artworkURL)
         session.play(NowPlaying(kind: s.kind == .clip ? .clip : .vod, title: s.title, channelSlug: s.channelSlug,

@@ -79,7 +79,7 @@ struct DropsView: View {
 }
 
 enum DropsCopy {
-    static let footer = "Kick tracks Drops on kick.com and its official app. KickUnblock sends no watch signals. Watching here may not count. It never claims Drops for you or fakes watch time."
+    static let footer = "Watch time counts toward Drops when you sign in to Kick under Kick Account in Tweaks. KickUnblock never claims Drops for you or fakes watch time."
 }
 
 private struct DropsSectionHeader: View {
@@ -169,7 +169,7 @@ private struct DropsThumbnail: View {
     }
 }
 
-private actor DropsThumbnailLoader {
+actor DropsThumbnailLoader {
     static let shared = DropsThumbnailLoader()
     private static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>(); c.countLimit = 300; return c
@@ -212,6 +212,11 @@ private actor DropsThumbnailLoader {
         inflight[k] = nil
         if let img { Self.cache.setObject(img, forKey: k as NSString) }
         return img
+    }
+
+    func removeAll() {
+        Self.cache.removeAllObjects()
+        Self.session.configuration.urlCache?.removeAllCachedResponses()
     }
 }
 

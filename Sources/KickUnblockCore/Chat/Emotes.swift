@@ -48,19 +48,20 @@ public enum EmoteParser {
         var buffer = ""
         func flushText() { if !buffer.isEmpty { out.append(contentsOf: splitThirdParty(buffer, thirdParty)); buffer = "" } }
 
-        var rest = Substring(content)
+        var rest = Substring(content.replacingOccurrences(of: #"<emote:(\d+)>"#, with: "[emote:$1]", options: .regularExpression))
         while let open = rest.range(of: "[emote:") {
             buffer += rest[rest.startIndex..<open.lowerBound]
             let afterOpen = rest[open.upperBound...]
             guard let close = afterOpen.firstIndex(of: "]") else { buffer += rest[open.lowerBound...]; rest = ""; break }
             let inner = afterOpen[afterOpen.startIndex..<close]
             let parts = inner.split(separator: ":", maxSplits: 1).map(String.init)
-            if parts.count == 2, !parts[0].isEmpty, parts[0].allSatisfy(\.isNumber), let url = KickEmoteCDN.url(id: parts[0]) {
+            if !parts.isEmpty, !parts[0].isEmpty, parts[0].allSatisfy(\.isNumber), let url = KickEmoteCDN.url(id: parts[0]) {
+                let name = parts.count == 2 ? parts[1] : "emote"
                 if kickEmotes {
                     flushText()
-                    out.append(.emote(name: parts[1], url: url, provider: .kick))
+                    out.append(.emote(name: name, url: url, provider: .kick))
                 } else {
-                    buffer += ":\(parts[1]):"
+                    buffer += ":\(name):"
                 }
             } else {
                 buffer += rest[open.lowerBound...close]
@@ -141,6 +142,20 @@ public enum SevenTV {
         var map: [String: EmoteIndex.Entry] = [:]
         for e in set?.emotes ?? [] { if let x = entry(for: e, size: size) { map[e.name] = x } }
         return EmoteIndex(entries: map)
+    }
+
+    public static func fetchChannel(kickUserID: Int) async -> SevenTVChannel {
+        guard let (data, resp) = try? await URLSession.shared.data(from: kickUserURL(kickUserID: kickUserID)),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let c = try? JSONDecoder().decode(UserConnection.self, from: data) else { return .empty }
+        return channel(from: c)
+    }
+
+    public static func fetchGlobal() async -> EmoteIndex? {
+        guard let (data, resp) = try? await URLSession.shared.data(from: globalSetURL),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let set = try? JSONDecoder().decode(EmoteSet.self, from: data) else { return nil }
+        return index(from: set)
     }
 
     public static func channel(from c: UserConnection) -> SevenTVChannel {

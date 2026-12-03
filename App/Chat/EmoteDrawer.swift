@@ -1,10 +1,20 @@
 import SwiftUI
 import KickUnblockCore
 
-enum EmoteDrawerTab: String, CaseIterable, Identifiable {
-    case recents = "Recents", channel = "Channel", sevenTV = "7TV", global = "Kick", other = "BTTV·FFZ"
-    var id: String { rawValue }
-    var testID: String { self == .other ? "Other" : rawValue }
+enum EmoteDrawerTab: Hashable, Identifiable {
+    case recents, collectibles, global, channel(String), kick, sevenTV, other
+
+    var id: String {
+        switch self {
+        case .recents: "Recents"
+        case .collectibles: "Collectibles"
+        case .global: "Global"
+        case .channel(let id): id
+        case .kick: "Kick"
+        case .sevenTV: "7TV"
+        case .other: "Other"
+        }
+    }
 }
 
 struct EmoteDrawer: View {
@@ -14,7 +24,6 @@ struct EmoteDrawer: View {
     let thirdParty: EmoteIndex
     @Binding var recents: RecentEmotes
     let onPick: (PickerEmote) -> Void
-    var loadSets: ((String) async throws -> KickEmoteSets)? = nil
     @State private var tab: EmoteDrawerTab = .global
     @State private var sets: KickEmoteSets?
     @State private var loadFailed = false
@@ -22,17 +31,40 @@ struct EmoteDrawer: View {
     @State private var retry = 0
     @State private var didChooseInitialTab = false
 
-    private var items: [PickerEmote] {
-        let all: [PickerEmote]
+    private func emotes(_ tab: EmoteDrawerTab) -> [PickerEmote] {
         switch tab {
-        case .recents: all = recents.items
-        case .channel: all = sets?.channel ?? []
-        case .sevenTV: all = thirdParty.pickerEmotes(provider: .sevenTV)
-        case .global: all = sets?.global ?? []
+        case .recents:
+            guard let sets else { return recents.items }
+            let usable = Set(sets.all.filter { !$0.locked }.compactMap(\.kickID))
+            return recents.items.filter { $0.provider != .kick || $0.kickID.map(usable.contains) == true }
+        case .collectibles: return sets?.collectibles ?? []
+        case .global: return sets?.global ?? []
+        case .channel(let id): return sets?.channels.first { $0.id == id }?.emotes ?? []
+        case .kick: return sets?.emoji ?? []
+        case .sevenTV: return thirdParty.pickerEmotes(provider: .sevenTV)
         case .other:
-            all = (thirdParty.pickerEmotes(provider: .bttv) + thirdParty.pickerEmotes(provider: .ffz))
+            return (thirdParty.pickerEmotes(provider: .bttv) + thirdParty.pickerEmotes(provider: .ffz))
                 .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
+    }
+
+    private func title(_ tab: EmoteDrawerTab) -> String {
+        switch tab {
+        case .channel(let id): return sets?.channels.first { $0.id == id }?.title ?? "Channel"
+        case .other: return "BTTV·FFZ"
+        default: return tab.id
+        }
+    }
+
+    private var isKickTab: Bool {
+        switch tab {
+        case .collectibles, .global, .channel, .kick: true
+        default: false
+        }
+    }
+
+    private var items: [PickerEmote] {
+        let all = emotes(tab)
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return q.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
@@ -40,24 +72,31 @@ struct EmoteDrawer: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    ForEach(visibleTabs) { option in
-                        Button {
-                            tab = option
-                            query = ""
-                        } label: {
-                            Text(option.rawValue).font(.subheadline.weight(.semibold))
-                                .lineLimit(1).minimumScaleFactor(0.7)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
-                                .foregroundStyle(tab == option ? ThemeReader().onAccent : Color.kuPrimary)
-                                .background(tab == option ? ThemeReader().accent : ThemeReader().surface,
-                                            in: RoundedRectangle(cornerRadius: 8))
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(visibleTabs) { option in
+                                Button {
+                                    tab = option
+                                    query = ""
+                                } label: {
+                                    Text(title(option)).font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 14)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                        .foregroundStyle(tab == option ? ThemeReader().onAccent : Color.kuPrimary)
+                                        .background(tab == option ? ThemeReader().accent : ThemeReader().surface,
+                                                    in: RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                                .id(option)
+                                .accessibilityIdentifier("emote-tab-\(option.id)")
+                                .accessibilityAddTraits(tab == option ? .isSelected : [])
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("emote-tab-\(option.testID)")
-                        .accessibilityAddTraits(tab == option ? .isSelected : [])
                     }
+                    .onChange(of: tab) { _, t in withAnimation { proxy.scrollTo(t, anchor: .center) } }
                 }
                 TextField("Search emotes", text: $query)
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -66,7 +105,7 @@ struct EmoteDrawer: View {
                     if items.isEmpty {
                         VStack(spacing: 12) {
                             Text(emptyText).font(.footnote).foregroundStyle(.kuSecondary)
-                            if loadFailed && (tab == .channel || tab == .global) {
+                            if loadFailed && isKickTab {
                                 Button("Retry") { retry += 1 }
                             }
                         }.padding(.top, 30)
@@ -99,14 +138,13 @@ struct EmoteDrawer: View {
             didChooseInitialTab = true
             tab = recents.items.isEmpty ? .global : .recents
         }
-        .task(id: "\(slug ?? ""):\(retry)") {
+        .onChange(of: visibleTabs) { _, tabs in if !tabs.contains(tab) { tab = .global } }
+        .task(id: "\(slug ?? ""):\(retry):\(model.webSession.identity?.id ?? 0)") {
             sets = nil
             loadFailed = false
             guard let slug, !slug.isEmpty else { loadFailed = true; return }
             do {
-                let loaded: KickEmoteSets
-                if let loadSets { loaded = try await loadSets(slug) }
-                else { loaded = try await model.web.emoteSets(slug: slug) }
+                let loaded = try await model.emoteSets(slug: slug)
                 guard !Task.isCancelled else { return }
                 sets = loaded
             } catch {
@@ -117,18 +155,23 @@ struct EmoteDrawer: View {
     }
 
     private var visibleTabs: [EmoteDrawerTab] {
-        let hasOther = !thirdParty.pickerEmotes(provider: .bttv).isEmpty || !thirdParty.pickerEmotes(provider: .ffz).isEmpty
-        return EmoteDrawerTab.allCases.filter { $0 != .other || hasOther }
+        var tabs: [EmoteDrawerTab] = [.recents]
+        if !(sets?.collectibles.isEmpty ?? true) { tabs.append(.collectibles) }
+        tabs.append(.global)
+        tabs += (sets?.channels ?? []).map { .channel($0.id) }
+        tabs += [.kick, .sevenTV]
+        if !thirdParty.pickerEmotes(provider: .bttv).isEmpty || !thirdParty.pickerEmotes(provider: .ffz).isEmpty { tabs.append(.other) }
+        return tabs
     }
 
     private var emptyText: String {
         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matching emotes." }
         switch tab {
-        case .recents: return "Your recent emotes appear here."
-        case .channel, .global:
+        case .recents: return "You haven't used any emotes yet"
+        case .collectibles, .global, .channel, .kick:
             if loadFailed { return "Couldn't load Kick emotes." }
             if sets == nil { return "Loading…" }
-            return tab == .channel ? "This channel has no custom Kick emotes. Try Kick or 7TV." : "No Kick emotes available."
+            return "No emotes here yet."
         case .sevenTV: return "No 7TV emotes loaded for this channel."
         case .other: return "No BTTV or FFZ emotes loaded."
         }

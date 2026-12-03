@@ -42,10 +42,4 @@ public enum LiveRewind {
         guard elapsed.isFinite, elapsed > 0, elapsed < 7 * 24 * 3600 else { return nil }
         return elapsed
     }
-
-    public static func recordingURL(in videos: [WebVideo], broadcastID: Int?) -> URL? {
-        let live = videos.filter { $0.is_live == true && $0.sourceURL != nil }
-        let match = broadcastID.flatMap { id in live.first { $0.id == id } } ?? live.first
-        return match?.sourceURL
-    }
 }

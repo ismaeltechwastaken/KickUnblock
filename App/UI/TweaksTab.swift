@@ -48,7 +48,7 @@ struct TweaksTab: View {
                     NavigationLink { DropsView() } label: { Label("Drops", systemImage: "gift") }
                     if let e = web.lastError { KickAccountErrorView(error: e) }
                 } header: { Text("Kick Account") } footer: {
-                    Text("Sign-in is optional and uses kick.com's own page. Only session cookies are used for chat, follow imports and Drops progress. Tap Claim to claim Drops.")
+                    Text("Sign-in is optional and uses kick.com's own page. Session cookies are used for chat, follow imports, live watch time and Drops progress. Tap Claim to claim Drops.")
                 }
                 .themedRows()
 

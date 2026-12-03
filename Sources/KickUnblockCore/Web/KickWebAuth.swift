@@ -38,9 +38,9 @@ public enum KickAccountRequest {
         return r
     }
 
-    public static func sendMessage(_ text: String, chatroomID: Int, channelSlug: String?, cookies: [WebCookie],
-                                   userAgent: String) throws -> URLRequest {
-        let body = try JSONEncoder().encode(KickWebSendMessage(content: text))
+    public static func sendMessage(_ text: String, chatroomID: Int, channelSlug: String?, replyTo: ChatReplyTarget? = nil,
+                                   cookies: [WebCookie], userAgent: String) throws -> URLRequest {
+        let body = try JSONEncoder().encode(KickWebSendMessage(content: text, replyTo: replyTo))
         let referer = channelSlug.flatMap { s -> URL? in
             guard let enc = s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed), !enc.isEmpty else { return nil }
             return URL(string: "\(origin)/\(enc)")
@@ -81,6 +81,4 @@ public enum KickLoginNavigation {
         }
         return .allow
     }
-
-    public static func shouldAutoDismiss(isLoginSheet: Bool, isSignedIn: Bool) -> Bool { isLoginSheet && isSignedIn }
 }

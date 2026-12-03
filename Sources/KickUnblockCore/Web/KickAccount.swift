@@ -42,6 +42,9 @@ public enum KickAccountEndpoint: Sendable {
     case followed(cursor: String?)
     case dropsCampaigns
     case dropsProgress
+    case viewerStatus(slug: String)
+    case follow(slug: String)
+    case emotes(slug: String)
 
     public var url: URL {
         switch self {
@@ -52,9 +55,21 @@ public enum KickAccountEndpoint: Sendable {
             return c.url!
         case .dropsCampaigns: return URL(string: "https://web.kick.com/api/v1/drops/campaigns")!
         case .dropsProgress: return URL(string: "https://web.kick.com/api/v1/drops/progress")!
+        case .viewerStatus(let slug): return URL(string: "https://kick.com/api/v2/channels/\(Self.path(slug))/me")!
+        case .follow(let slug): return URL(string: "https://kick.com/api/v2/channels/\(Self.path(slug))/follow")!
+        case .emotes(let slug): return URL(string: "https://kick.com/emotes/\(Self.path(slug))")!
         }
     }
-    public var method: String { if case .sendMessage = self { return "POST" }; return "GET" }
+    public var method: String {
+        switch self {
+        case .sendMessage, .follow: return "POST"
+        default: return "GET"
+        }
+    }
+
+    private static func path(_ slug: String) -> String {
+        slug.lowercased().addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? slug
+    }
 
     public static let loginPage = URL(string: "https://kick.com/login")!
     public static let dropsPage = URL(string: "https://kick.com/drops")!
@@ -73,7 +88,7 @@ public enum KickAccountError: Error, Equatable, LocalizedError {
         switch self {
         case .notSignedIn: "Sign in under Tweaks › Kick Account to continue."
         case .csrfMismatch: "Kick rejected your CSRF token (HTTP 419). Open kick.com in the sign-in sheet to refresh it. Then try again."
-        case .challenge(let s, _): "kick.com answered with a web page (HTTP \(s)) instead of data. Open it in the web view to continue."
+        case .challenge(let s, _): "Kick wants this done on kick.com (HTTP \(s)). Open it in the web view to continue."
         case .refused(let s, let m): m.map { "Kick refused the request (HTTP \(s)). \($0)" } ?? "Kick refused the request (HTTP \(s))."
         case .decoding: "Kick's response had an unexpected format."
         }
@@ -89,6 +104,7 @@ public enum KickAccountResponse {
             throw KickAccountError.challenge(status: status, url: url)
         }
         let json = try? JSONSerialization.jsonObject(with: body)
+        if status == 429, json == nil { throw KickAccountError.challenge(status: status, url: url) }
         let object = json as? [String: Any]
         let envelope = object?["status"] as? [String: Any]
         let envelopeMessage = nonEmpty(envelope?["message"] as? String)
@@ -117,8 +133,23 @@ public enum KickAccountResponse {
 
 public struct KickWebSendMessage: Encodable, Equatable {
     public let content: String
-    public let type = "message"
-    public init(content: String) { self.content = String(content.prefix(500)) }
+    public let type: String
+    public let metadata: Metadata?
+
+    public struct Metadata: Encodable, Equatable {
+        public let original_message: Original
+        public let original_sender: Sender
+        public struct Original: Encodable, Equatable { public let id: String; public let content: String }
+        public struct Sender: Encodable, Equatable { public let id: Int?; public let username: String }
+    }
+
+    public init(content: String, replyTo: ChatReplyTarget? = nil) {
+        self.content = String(content.prefix(500))
+        type = replyTo == nil ? "message" : "reply"
+        metadata = replyTo.map {
+            Metadata(original_message: .init(id: $0.messageID, content: $0.content), original_sender: .init(id: $0.userID, username: $0.username))
+        }
+    }
 }
 
 public enum FollowedChannelsParser {
@@ -206,8 +237,6 @@ public struct DropsProgress: Equatable, Sendable {
 }
 
 public enum KickLoginAssist {
-    public static let loginSelector = #"[data-testid="login"], button[aria-label*="Log In"], a[href*="login"]"#
-
     public static let openLoginFormScript: String = """
         (function () {
           if (window.__kuLoginAssist) { return; }

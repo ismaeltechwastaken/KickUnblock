@@ -7,13 +7,11 @@ public enum BrandMark {
     public static let glyph: [Point] = [(196, 224), (340, 224), (340, 440), (556, 224), (760, 224), (472, 512),
                                         (760, 800), (556, 800), (340, 584), (340, 800), (196, 800)]
     public static let play: [Point] = [(643.88, 408), (643.88, 616), (824.02, 512)]
-    public static let playGap: Double = 48
 
     public static var glyphPath: [BrandWordmark.Command] { BrandWordmark.parse(glyphPathData) }
     public static var playPath: [BrandWordmark.Command] { BrandWordmark.parse(playPathData) }
 
     public static let green = "#53FC18"
-    public static let greenOnLight = "#178005"
     public static let carbonTop = "#151515"
     public static let carbonBottom = "#0D0D0D"
 }

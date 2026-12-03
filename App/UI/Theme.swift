@@ -204,6 +204,12 @@ final class ImageLoader {
         }
         return nil
     }
+
+    func removeAll() {
+        cache.removeAllObjects()
+        failedAt.removeAll()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
 }
 
 struct RemoteImage<Fallback: View>: View {

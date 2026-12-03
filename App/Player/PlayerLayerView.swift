@@ -1,9 +1,6 @@
 import AVKit
-import OSLog
 import SwiftUI
-#if canImport(AmazonIVSPlayer)
 import AmazonIVSPlayer
-#endif
 
 struct PlayerLayerView: UIViewRepresentable {
     @EnvironmentObject var session: PlaybackSession
@@ -66,9 +63,7 @@ final class PlayerMountView: UIView {
             }
             host.frame = bounds
             host.playerLayer.videoGravity = gravity
-            #if canImport(AmazonIVSPlayer)
             host.ivsLayer.videoGravity = gravity
-            #endif
             host.setNeedsLayout()
             host.layoutIfNeeded()
             CATransaction.commit()
@@ -124,9 +119,7 @@ final class PlayerMountView: UIView {
 final class PlayerHostView: UIView {
     override static var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    #if canImport(AmazonIVSPlayer)
     let ivsLayer = IVSPlayerLayer()
-    #endif
     var pip: AVPictureInPictureController?
     private var pipUsesIVS: Bool?
     private var avSource: AVPictureInPictureController.ContentSource?
@@ -146,9 +139,7 @@ final class PlayerHostView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        #if canImport(AmazonIVSPlayer)
         layer.addSublayer(ivsLayer)
-        #endif
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(foreground), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -158,18 +149,15 @@ final class PlayerHostView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        #if canImport(AmazonIVSPlayer)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         ivsLayer.frame = bounds
         CATransaction.commit()
-        #endif
     }
 
     func attach() {
         guard !isDismantled, !backgroundDetached, let s = session else { return }
         MainActor.assumeIsolated {
             let ivs = s.usesIVS
-            #if canImport(AmazonIVSPlayer)
             if ivs {
                 if ivsLayer.player !== s.ivsPlayer { ivsLayer.player = s.ivsPlayer }
                 if playerLayer.player != nil { playerLayer.player = nil }
@@ -178,9 +166,6 @@ final class PlayerHostView: UIView {
                 if playerLayer.player !== s.player { playerLayer.player = s.player }
             }
             ivsLayer.isHidden = !ivs
-            #else
-            if playerLayer.player !== s.player { playerLayer.player = s.player }
-            #endif
             let active = pip?.isPictureInPictureActive == true
             if active { pipRequested = false }
             let keep = active || s.autoPiP || pipRequested
@@ -204,7 +189,6 @@ final class PlayerHostView: UIView {
     }
 
     private func contentSource(ivs: Bool) -> AVPictureInPictureController.ContentSource? {
-        #if canImport(AmazonIVSPlayer)
         if ivs {
             if ivsSource == nil, let base = AVPictureInPictureController.ContentSource(ivsPlayerLayer: ivsLayer) {
                 if let layer = base.sampleBufferDisplayLayer, let inner = base.sampleBufferPlaybackDelegate, let session {
@@ -217,7 +201,6 @@ final class PlayerHostView: UIView {
             }
             return ivsSource
         }
-        #endif
         if avSource == nil { avSource = AVPictureInPictureController.ContentSource(playerLayer: playerLayer) }
         return avSource
     }
@@ -308,9 +291,7 @@ final class PlayerHostView: UIView {
 
     func detach() {
         playerLayer.player = nil
-        #if canImport(AmazonIVSPlayer)
         ivsLayer.player = nil
-        #endif
     }
 
     var pipWillStartOnExit: Bool {

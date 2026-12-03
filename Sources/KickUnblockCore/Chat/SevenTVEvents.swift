@@ -172,12 +172,6 @@ public struct SevenTVSubscription: Hashable, Sendable {
 }
 
 @MainActor
-public protocol SevenTVEventStream: AnyObject {
-    var onEvent: ((SevenTVEvent) -> Void)? { get set }
-    func update(_ subscriptions: Set<SevenTVSubscription>)
-    func stop()
-}
-
 public enum SevenTVEventAPI {
     public static let url = URL(string: "wss://events.7tv.io/v3")!
 

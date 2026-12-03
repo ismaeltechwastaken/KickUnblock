@@ -14,4 +14,8 @@ enum AudioSession {
         do { try AVAudioSession.sharedInstance().setActive(true); return true }
         catch { return false }
     }
+
+    static func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
 }

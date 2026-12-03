@@ -34,9 +34,18 @@ public struct LenientBool: Decodable, Hashable, Sendable {
 }
 
 public enum KickWebDate {
+    public static func parseISO8601(_ s: String?) -> Date? {
+        guard let s else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+
     public static func parse(_ s: String?) -> Date? {
         guard let s, !s.isEmpty else { return nil }
-        if let d = ChatMessage.parseDate(s) { return d }
+        if let d = parseISO8601(s) { return d }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "UTC")
         for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSSSSSZ", "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'"] {
@@ -60,7 +69,6 @@ public struct WebChannelLivestream: Decodable, Hashable, Sendable {
         public let session_title: String?
         public let viewers: Int?
         public let thumbnail: WebImage?
-        public var thumbnailURL: URL? { thumbnail?.imageCandidates.first }
     }
 }
 
@@ -90,7 +98,6 @@ public struct WebChannel: Decodable, Hashable, Sendable {
         public let categories: [WebCategoryRef]?
         public typealias Thumb = WebImage
         public var startedAt: Date? { KickWebDate.parse(start_time) }
-        public var thumbnailURL: URL? { thumbnail?.imageCandidates.first }
     }
     public struct User: Decodable, Hashable, Sendable {
         public let id: Int?
@@ -154,23 +161,37 @@ public struct WebVideo: Decodable, Hashable, Sendable, Identifiable {
     public var isFinishedVOD: Bool { is_live != true && video?.is_private != true }
 }
 
-public struct WebVideoDetail: Decodable, Hashable, Sendable {
-    public let id: Int?
+public struct VODItem: Identifiable, Hashable, Sendable {
+    public let id: Int
     public let uuid: String?
+    public let title: String
+    public let thumbnailURL: URL?
+    public let duration: Double?
+    public let startedAt: Date?
     public let views: Int?
-    public let is_private: Bool?
-    public let source: String?
-    public let livestream: Livestream?
-    public struct Livestream: Decodable, Hashable, Sendable {
-        public let session_title: String?
-        public let duration: FlexibleInt?
-        public let start_time: String?
-        public let thumbnail: String?
-        public let channel: Channel?
-        public struct Channel: Decodable, Hashable, Sendable { public let slug: String?; public let user: WebChannel.User? }
+    public let sourceURL: URL?
+
+    public init(_ v: WebVideo) {
+        id = v.id; uuid = v.uuid; title = v.title; thumbnailURL = v.thumbnailURL; duration = v.durationSeconds
+        startedAt = v.startedAt; views = v.views ?? v.video?.views; sourceURL = v.sourceURL
     }
-    public var sourceURL: URL? { source.flatMap(URL.init(string:)) }
 }
+
+public struct WebRecording: Decodable, Hashable, Sendable {
+    public let id: String
+    public let title: String?
+    public let start_time: String?
+    public let recording_url: String?
+    public let is_live: Bool?
+    public var startedAt: Date? { KickWebDate.parse(start_time) }
+    public var recordingURL: URL? {
+        guard let s = recording_url, let u = URL(string: s), u.scheme == "https" || u.scheme == "http" else { return nil }
+        return u
+    }
+}
+
+public struct WebRecordingList: Decodable, Sendable { public let data: [WebRecording] }
+public struct WebRecordingDetail: Decodable, Sendable { public let data: WebRecording }
 
 public struct WebClipPage: Decodable, Sendable {
     public let clips: [WebClip]

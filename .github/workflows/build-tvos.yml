@@ -1,0 +1,112 @@
+name: Build unsigned tvOS IPA
+
+on:
+  push:
+    branches: [main]
+    paths: ['TVApp/**', 'Sources/**', 'App/Chat/**', 'App/UI/KickUnblockLogoView.swift', 'Config/**', 'project.yml', 'Package.swift', 'Scripts/**', 'build-tv.sh', '.github/workflows/build-tvos.yml']
+  pull_request:
+    paths: ['TVApp/**', 'Sources/**', 'App/Chat/**', 'App/UI/KickUnblockLogoView.swift', 'Config/**', 'project.yml', 'Package.swift', 'Scripts/**', 'build-tv.sh', '.github/workflows/build-tvos.yml']
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Publish this build as a GitHub prerelease
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-tv-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  build-tv-ipa:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require selected toolchain
+        run: |
+          xcodebuild -version
+          test "$(xcodebuild -version | head -1)" = "Xcode 27.2"
+          test "$(xcrun --sdk appletvos --show-sdk-version)" = "27.2"
+      - name: Build and verify the unsigned package
+        env:
+          BUILD_ROOT: build/ci-tv
+        run: bash build-tv.sh
+      - name: Prepare files for a manual prerelease or release
+        id: package
+        run: |
+          python3 Scripts/release_metadata.py --tv prepare --ipa build/ci-tv/release/KickUnblockTV-unsigned.ipa --out build/ci-tv/publish
+          cp build/ci-tv/release/verification.json build/ci-tv/release/toolchain.txt build/ci-tv/publish/
+          dsym=build/ci-tv/dd/Build/Products/Release-appletvos/KickUnblockTV.app.dSYM
+          xcrun dwarfdump --uuid "$dsym" > build/ci-tv/publish/dSYM-UUID.txt
+          ditto -c -k --keepParent "$dsym" build/ci-tv/publish/KickUnblockTV.app.dSYM.zip
+          tag="$(python3 Scripts/release_metadata.py --tv tag)"
+          test -n "$tag"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success() && github.event_name != 'pull_request'
+        with:
+          name: KickUnblockTV-${{ steps.package.outputs.tag }}-${{ github.sha }}
+          path: build/ci-tv/publish/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: KickUnblockTV-failed-build-logs-${{ github.sha }}
+          path: |
+            build/ci-tv/*.log
+            build/ci-tv/toolchain.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+  publish-prerelease:
+    needs: build-tv-ipa
+    if: github.event_name == 'workflow_dispatch' && inputs.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: KickUnblockTV-${{ needs.build-tv-ipa.outputs.tag }}-${{ github.sha }}
+          path: publish
+      - name: Create the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-tv-ipa.outputs.tag }}
+        working-directory: publish
+        run: |
+          sha256sum -c SHA256SUMS
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf '%s already exists. Bump KICKUNBLOCKTV_BUILD in project.yml first.\n' "$TAG" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            printf 'Tag %s already exists without a release. Delete it or bump the build number.\n' "$TAG" >&2
+            exit 1
+          fi
+          tags="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --json tagName --jq '.[].tagName')"
+          prev="$(printf '%s\n' "$tags" | grep '^kickunblocktv-' | head -1 || true)"
+          link="commits/$TAG"
+          if [ -n "$prev" ] && gh api "repos/$GITHUB_REPOSITORY/compare/$prev...$GITHUB_SHA" >/dev/null 2>&1; then link="compare/$prev...$TAG"; fi
+          printf '\n**Full Changelog**: %s/%s/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$link" >> notes.md
+          title="KickUnblockTV Build $(jq -r .buildVersion release.json)"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "$title" --notes-file notes.md \
+            "$(jq -r .asset release.json)" release.json SHA256SUMS KickUnblockTV.app.dSYM.zip

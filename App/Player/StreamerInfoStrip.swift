@@ -76,7 +76,7 @@ struct StreamerInfoStrip: View {
         let following = model.isFollowing(slug)
         return circleButton(following ? "heart.fill" : "heart", label: following ? "Unfollow" : "Follow",
                             tint: following ? Color(hex: Contrast.liveBadgeHex) : .white) {
-            model.toggleFollow(slug: slug, id: detail?.channelID, name: detail?.displayName ?? fallbackName,
+            model.toggleFollow(slug: slug, id: detail?.broadcasterUserID, name: detail?.displayName ?? fallbackName,
                                avatar: detail?.avatarURL?.absoluteString)
         }
     }

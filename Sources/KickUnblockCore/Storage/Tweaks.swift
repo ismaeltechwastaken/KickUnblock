@@ -78,7 +78,7 @@ public enum ChatPlacement: Equatable, Sendable {
         guard hasChat else { return .none }
         guard landscape else { return .below }
         switch mode {
-        case .rightSplit: return landscape ? .side : .below
+        case .rightSplit: return .side
         case .floating: return .overlay
         case .hidden: return .none
         }
@@ -160,43 +160,11 @@ public enum TextToken: String, CaseIterable, Sendable {
     }
 }
 
-public enum Palette {
-    public struct Pair: Sendable, CustomStringConvertible {
-        public let name: String
-        public let foreground: String
-        public let background: String
-        public let minimum: Double
-        public var ratio: Double { Contrast.ratio(foreground, background) ?? 0 }
-        public var description: String { "\(name): \(foreground) on \(background) = \(String(format: "%.2f", ratio)) (min \(minimum))" }
-    }
-
-    public static func pairs(theme: OLEDBackground, accent: AccentChoice) -> [Pair] {
-        var out: [Pair] = []
-        out.append(Pair(name: "onAccent/accent", foreground: accent.foregroundHex, background: accent.hex, minimum: 4.5))
-        out.append(Pair(name: "live badge", foreground: Contrast.foregroundHex(on: Contrast.liveBadgeHex),
-                        background: Contrast.liveBadgeHex, minimum: 4.5))
-        for bg in theme.textBackgroundHexes {
-            for t in TextToken.allCases {
-                out.append(Pair(name: "\(t.rawValue) text", foreground: t.hex, background: bg, minimum: 4.5))
-            }
-            out.append(Pair(name: "accent text", foreground: accent.textHex, background: bg, minimum: 4.5))
-        }
-        let tinted = Contrast.blend(accent.hex, alpha: 0.15, over: theme.cardHex)
-        out.append(Pair(name: "primary on accent tint", foreground: TextToken.primary.hex, background: tinted, minimum: 4.5))
-        return out
-    }
-}
-
 public enum Contrast {
     public static let darkTextHex = "#080A08"
     public static let lightTextHex = "#FFFFFF"
     public static let minChatLuminance = 0.25
     public static let liveBadgeHex = "#53FC18"
-
-    public static func blend(_ fg: String, alpha: Double, over bg: String) -> String {
-        guard let f = HexColor.rgb(fg), let b = HexColor.rgb(bg) else { return bg }
-        return HexColor.string((f.r * alpha + b.r * (1 - alpha), f.g * alpha + b.g * (1 - alpha), f.b * alpha + b.b * (1 - alpha)))
-    }
 
     public static func readableText(_ hex: String, on backgrounds: [String], minimum: Double = 4.5) -> String {
         guard let c = HexColor.rgb(hex) else { return hex }
@@ -320,11 +288,9 @@ public enum ChromeStyle: String, CaseIterable, Identifiable, Sendable {
 public enum PrivacyCopy {
     public static let playerTelemetry = "Live video uses Amazon IVS. It sends playback telemetry to Amazon."
     public static let noAddedAnalytics = "KickUnblock adds no third-party analytics, ads or tracking."
-    public static let diagnostics = "Diagnostics stay on this device. Off by default. You choose to share."
     public static var aboutFooter: String {
         "Not affiliated with Kick. " + noAddedAnalytics + " " + playerTelemetry + " Wordmark in Space Grotesk (OFL 1.1)."
     }
-    public static var allText: String { [playerTelemetry, noAddedAnalytics, diagnostics, aboutFooter].joined(separator: "\n") }
 }
 
 public enum HexColor {

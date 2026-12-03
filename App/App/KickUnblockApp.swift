@@ -8,7 +8,7 @@ struct KickUnblockApp: App {
     @State private var showIntro = UserDefaults.standard.object(forKey: PrefKey.launchAnimation) as? Bool ?? TweakDefault.launchAnimation
 
     init() {
-        AudioSession.configure()
+        AudioSession.configure(activate: false)
         PrefKey.migrateStatsOverlayOff()
         UIWindow.appearance().backgroundColor = .black
         UITableView.appearance().backgroundColor = .clear

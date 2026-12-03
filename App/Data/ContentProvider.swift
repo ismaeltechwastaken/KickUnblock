@@ -43,21 +43,11 @@ struct ChannelDetail: Hashable {
     var verified: Bool = false
     var language: String? = nil
     var previewFallbacks: [URL] = []
+    var livestreamID: Int? = nil
 
     var chatTarget: ChatTarget {
         ChatTarget(channelID: channelID, chatroomID: chatroomID, broadcasterUserID: broadcasterUserID, slug: slug)
     }
-}
-
-struct VODItem: Identifiable, Hashable {
-    let id: Int
-    let uuid: String?
-    let title: String
-    let thumbnailURL: URL?
-    let duration: Double?
-    let startedAt: Date?
-    let views: Int?
-    let sourceURL: URL?
 }
 
 struct ClipItem: Identifiable, Hashable {
@@ -185,7 +175,7 @@ extension AppModel {
                                  category: ls?.categories?.first?.name, startedAt: ls?.startedAt, thumbnailURL: preview.first,
                                  hlsURL: c.hlsURL, followers: c.followers_count?.value, source: .website,
                                  verified: c.verified?.value ?? false, language: ls?.language,
-                                 previewFallbacks: Array(preview.dropFirst()))
+                                 previewFallbacks: Array(preview.dropFirst()), livestreamID: ls?.id)
         }, official: {
             guard let c = try await api.channels(slugs: [slug.lowercased()]).first else { throw KickWebError.notFound }
             let profiles = try? await api.users(ids: [c.broadcaster_user_id])
@@ -200,12 +190,7 @@ extension AppModel {
     }
 
     func vods(_ slug: String) async throws -> [VODItem] {
-        try await load(website: {
-            try await web.videos(slug).filter(\.isFinishedVOD).map {
-                VODItem(id: $0.id, uuid: $0.uuid, title: $0.title, thumbnailURL: $0.thumbnailURL, duration: $0.durationSeconds,
-                        startedAt: $0.startedAt, views: $0.views ?? $0.video?.views, sourceURL: $0.sourceURL)
-            }
-        }, official: { throw ContentError.needsWebsiteData("Past broadcasts") })
+        try await load(website: { try await web.vods(slug) }, official: { throw ContentError.needsWebsiteData("Past broadcasts") })
     }
 
     func clips(_ slug: String, cursor: String?) async throws -> (items: [ClipItem], next: String?) {
@@ -219,10 +204,15 @@ extension AppModel {
         }, official: { throw ContentError.needsWebsiteData("Clips") })
     }
 
-    func vodSource(uuid: String) async throws -> URL {
-        let d = try await web.video(uuid: uuid)
-        guard let u = d.sourceURL else { throw KickWebError.notFound }
-        return u
+    func vodURL(_ v: VODItem, slug: String, channelID: Int?) async throws -> URL {
+        let id: Int
+        if let channelID { id = channelID } else { id = try await web.channel(slug).id }
+        return try await web.recordingURL(for: v, channelID: id)
+    }
+
+    func savedVODURL(slug: String, uuid: String) async throws -> URL {
+        guard let v = try await web.vods(slug).first(where: { $0.uuid == uuid }) else { throw KickWebError.notFound }
+        return try await vodURL(v, slug: slug, channelID: nil)
     }
 
     // MARK: mapping

@@ -37,11 +37,9 @@ public enum AppIconChoice: String, CaseIterable, Identifiable, Sendable {
         self = Self.allCases.first { $0.alternateIconName == alternateIconName } ?? .classic
     }
 
-    public static let retiredIconNames: Set<String> = ["AppIcon-Glass"]
-
     public static func needsMigration(current: String?) -> Bool {
         guard let current else { return false }
-        return retiredIconNames.contains(current) || !allCases.contains { $0.alternateIconName == current }
+        return !allCases.contains { $0.alternateIconName == current }
     }
 
     public static func failureHint(code: Int) -> String {

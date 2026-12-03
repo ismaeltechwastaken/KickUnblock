@@ -2,6 +2,6 @@
 
 ## How it was tested
 
-- [ ] Built and ran the app (say whether it was a Simulator or device)
+- [ ] Built and ran the app (note whether on a Simulator or device)
 
-No signing material, IPAs, tokens or raw logs in this PR.
+Do not include signing material, IPAs, tokens or raw logs in this PR.

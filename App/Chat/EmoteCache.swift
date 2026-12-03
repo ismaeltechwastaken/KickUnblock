@@ -31,6 +31,11 @@ final class EmoteDataCache: @unchecked Sendable {
         return img
     }
 
+    func cached(key: String) -> (data: Data?, still: UIImage)? {
+        guard let img = stills.object(forKey: key as NSString) else { return nil }
+        return (store.object(forKey: key as NSString) as Data?, img)
+    }
+
     func removeAll() {
         store.removeAllObjects()
         stills.removeAllObjects()

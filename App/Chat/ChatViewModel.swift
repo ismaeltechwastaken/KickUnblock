@@ -5,12 +5,19 @@ import KickUnblockCore
 final class ChatViewModel: ObservableObject {
     @Published private(set) var messages: [ChatMessage] = []
     @Published private(set) var status: ChatConnectionStatus = .idle
-    @Published var draft = "" { didSet { draftRevision &+= 1 } }
+    @Published var draft = "" { didSet { draftRevision &+= 1; if draft.isEmpty { pickedEmotes.removeAll() } } }
+    var pickedEmotes: [PickerEmote] = []
     @Published private(set) var isSending = false
     private var draftRevision: UInt64 = 0
     private let sender = OAuthChatSendCoordinator()
     private var sendContext = UUID()
-    @Published var sendError: String?
+    @Published var sendError: SendNotice?
+    @Published var replyingTo: ChatReplyTarget?
+    @Published private(set) var roomSettings: ChatRoomSettings?
+    @Published private(set) var viewerStatus: ChannelViewerStatus?
+    @Published private(set) var isFollowing = false
+    private var viewerRequest = 0
+    private var roomTask: Task<Void, Never>?
     @Published private(set) var subBadges: SubscriberBadgeSet = .empty
     @Published private(set) var badgeImages: [URL: UIImage] = [:]
     @Published private(set) var isReplay = false
@@ -22,11 +29,10 @@ final class ChatViewModel: ObservableObject {
 
     private var transport: ChatTransport?
     private var emoteSession = ChatEmoteSession()
-    private var emotes: EmoteIndex { emoteSession.index }
+    var emotes: EmoteIndex { emoteSession.index }
     private var filter = ChatFilter(settings: .init())
     private var target: ChatTarget?
     var channelSlug: String? { target?.slug }
-    var thirdPartyEmotes: EmoteIndex { emotes }
     private var deduper = MessageDeduper()
     private var pending: [ChatStreamEvent] = []
     private var flushTask: Task<Void, Never>?
@@ -34,7 +40,7 @@ final class ChatViewModel: ObservableObject {
     private var historyTask: Task<Void, Never>?
     private var badgeTask: Task<Void, Never>?
     private var activeSetTask: Task<Void, Never>?
-    private var events: SevenTVEventStream?
+    private var events: SevenTVEventClient?
     private var sevenTVChannel = SevenTVChannel.empty
     private var badgeLoads: Set<String> = []
     private var everConnected = false
@@ -56,8 +62,6 @@ final class ChatViewModel: ObservableObject {
                            blockedTerms: d.stringArray(forKey: PrefKey.blockedTerms) ?? [],
                            blockedUsers: Set(d.stringArray(forKey: PrefKey.blockedUsers) ?? []))
     }
-
-    static func makeEventStream() -> SevenTVEventStream { SevenTVEventClient() }
 
     static func makeTransport(_ d: UserDefaults = .standard) -> ChatTransport {
         if let s = d.string(forKey: PrefKey.chatRelayURL), !s.isEmpty, let url = URL(string: s) {
@@ -98,7 +102,7 @@ final class ChatViewModel: ObservableObject {
         transport = t
         var emoteTask: Task<SevenTVChannel, Never>?
         if sevenTVEnabled, let uid = target.broadcasterUserID {
-            emoteTask = Task { await AppModel.fetchSevenTVChannel(kickUserID: uid) }
+            emoteTask = Task { await SevenTV.fetchChannel(kickUserID: uid) }
         }
         if let channelID = target.channelID {
             historyTask = Task { [weak self] in
@@ -162,7 +166,7 @@ final class ChatViewModel: ObservableObject {
         if cosmeticsEnabled, let id = t.broadcasterUserID { subs.formUnion(SevenTVSubscription.cosmetics(kickUserID: id)) }
         guard !subs.isEmpty else { stopEvents(); return }
         if events == nil {
-            let stream = Self.makeEventStream()
+            let stream = SevenTVEventClient()
             stream.onEvent = { [weak self, weak stream] ev in
                 guard let self, let stream, self.events === stream else { return }
                 self.handle(ev)
@@ -188,7 +192,7 @@ final class ChatViewModel: ObservableObject {
             let generation = emoteSession.generation
             activeSetTask?.cancel()
             activeSetTask = Task { [weak self] in
-                let channel = await AppModel.fetchSevenTVChannel(kickUserID: uid)
+                let channel = await SevenTV.fetchChannel(kickUserID: uid)
                 guard !Task.isCancelled else { return }
                 self?.useEmotes(channel, for: t, generation: generation)
             }
@@ -237,6 +241,7 @@ final class ChatViewModel: ObservableObject {
         let wasConnected = status == .connected
         status = s
         guard s == .connected else { return }
+        if !wasConnected { loadRoomSettings() }
         if everConnected && !wasConnected, let t = target, let channelID = t.channelID {
             historyTask?.cancel()
             historyTask = Task { [weak self] in
@@ -268,7 +273,7 @@ final class ChatViewModel: ObservableObject {
         filter = ChatFilter(settings: Self.filterSettings())
         if sevenTVEnabled, let uid = t.broadcasterUserID {
             historyTask = Task { [weak self] in
-                let e = await AppModel.fetchSevenTVChannel(kickUserID: uid)
+                let e = await SevenTV.fetchChannel(kickUserID: uid)
                 guard !Task.isCancelled, let self, self.isReplay else { return }
                 self.useEmotes(e, for: replayTarget, generation: emoteGen)
             }
@@ -334,10 +339,12 @@ final class ChatViewModel: ObservableObject {
         pending.removeAll()
         historyTask?.cancel(); historyTask = nil
         badgeTask?.cancel(); badgeTask = nil
+        roomTask?.cancel(); roomTask = nil
+        roomSettings = nil; viewerStatus = nil; viewerRequest &+= 1; sendError = nil; replyingTo = nil
         activeSetTask?.cancel(); activeSetTask = nil
         stopEvents()
         emoteSession.end()
-        transport?.disconnect(); transport = nil; target = nil
+        transport?.disconnect(); transport = nil; target = nil; isFollowing = false
         if let o = defaultsObs { NotificationCenter.default.removeObserver(o) }
         defaultsObs = nil
     }
@@ -391,6 +398,44 @@ final class ChatViewModel: ObservableObject {
             list.removeAll { m in (uid != nil && m.userID == uid) || (name != nil && m.username.caseInsensitiveCompare(name!) == .orderedSame) }
         case .cleared:
             list.removeAll()
+        case .roomUpdated:
+            loadRoomSettings()
+        }
+    }
+
+    // MARK: room
+
+    private func loadRoomSettings() {
+        roomTask?.cancel()
+        guard !isReplay, let t = target, let channelID = t.channelID else { roomSettings = nil; return }
+        roomTask = Task { [weak self] in
+            guard let (data, resp) = try? await URLSession.shared.data(from: ChatRoomSettings.url(channelID: channelID)),
+                  (resp as? HTTPURLResponse)?.statusCode == 200, let settings = ChatRoomSettings.parse(data),
+                  !Task.isCancelled, let self, self.target == t else { return }
+            self.roomSettings = settings
+        }
+    }
+
+    func refreshViewer(web: KickWebSession) async {
+        viewerRequest &+= 1
+        let request = viewerRequest, t = target, uid = web.identity?.id
+        guard let slug = t?.slug, !slug.isEmpty, !isReplay, uid != nil else { viewerStatus = nil; return }
+        let status = try? await web.viewerStatus(slug: slug)
+        guard request == viewerRequest, target == t, web.identity?.id == uid else { return }
+        viewerStatus = status
+    }
+
+    func follow(web: KickWebSession) async {
+        guard let t = target, !t.slug.isEmpty, !isFollowing, let uid = web.identity?.id else { return }
+        isFollowing = true
+        viewerRequest &+= 1
+        defer { if target == t { isFollowing = false } }
+        do {
+            try await web.follow(slug: t.slug)
+            guard target == t, web.identity?.id == uid else { return }
+            await refreshViewer(web: web)
+        } catch {
+            if target == t { sendError = SendNotice(error.localizedDescription, challenge: web.lastError?.webViewURL) }
         }
     }
 
@@ -400,14 +445,16 @@ final class ChatViewModel: ObservableObject {
 
     func send(web: KickWebSession, auth: AuthManager, preferred: ChatSendPath) async {
         guard !isSending else { return }
-        guard !isReplay else { sendError = "Chat replay is read-only."; return }
+        guard !isReplay else { sendError = SendNotice("Chat replay is read-only."); return }
         guard let path = Self.selectedSendPath(preferred: preferred, web: web, auth: auth) else {
-            sendError = "Sign in with the selected chat account. It needs permission to send messages."; return
+            sendError = SendNotice("Sign in with the selected chat account. It needs permission to send messages."); return
         }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = PickerEmote.expand(draft.trimmingCharacters(in: .whitespacesAndNewlines), picked: pickedEmotes)
         guard !text.isEmpty, let target else { return }
+        guard text.count <= Self.maxMessageLength else { sendError = SendNotice(KickChatSendError.tooLong); return }
         let revision = draftRevision
         let context = sendContext
+        let reply = replyingTo
         isSending = true
         sendError = nil
         defer { isSending = false }
@@ -416,19 +463,34 @@ final class ChatViewModel: ObservableObject {
                 switch path {
                 case .webSession:
                     guard let room = target.chatroomID else { throw KickAPIClient.APIError.notAuthenticated }
-                    try await web.sendMessage(text, chatroomID: room, channelSlug: target.slug)
+                    try await web.sendMessage(text, chatroomID: room, channelSlug: target.slug, replyTo: reply)
                     return true
                 case .official:
                     guard let id = target.broadcasterUserID else { throw KickAPIClient.APIError.notAuthenticated }
-                    let result = try await auth.sendChat(KickPostChat(broadcasterUserID: id, content: String(text.prefix(500))))
+                    let result = try await auth.sendChat(KickPostChat(broadcasterUserID: id, content: text, replyTo: reply?.messageID))
                     if !result.is_sent { throw ChatSendFailure.notSent }
                     return true
                 }
             }
-            if context == sendContext, submittedRevision == draftRevision { draft = "" }
+            if context == sendContext, submittedRevision == draftRevision { draft = ""; if replyingTo == reply { replyingTo = nil } }
         } catch {
-            if context == sendContext { sendError = error.localizedDescription }
+            if context == sendContext { sendError = SendNotice(Self.describe(error, settings: roomSettings), challenge: web.lastError?.webViewURL) }
         }
+    }
+
+    static let maxMessageLength = 500
+
+    static func describe(_ error: Error, settings: ChatRoomSettings?) -> String {
+        if case KickAccountError.refused(_, let code?) = error, let text = KickChatSendError.message(code: code, settings: settings) { return text }
+        if case KickAccountError.refused = error { return KickChatSendError.generic }
+        return error.localizedDescription
+    }
+
+    struct SendNotice: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+        var challenge: URL? = nil
+        init(_ text: String, challenge: URL? = nil) { self.text = text; self.challenge = challenge }
     }
 
     private enum ChatSendFailure: LocalizedError {

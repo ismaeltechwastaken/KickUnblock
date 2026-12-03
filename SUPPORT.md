@@ -1,18 +1,15 @@
 # Support
 
-Open an issue on this repository using the bug report or feature request form. There is no
-guaranteed response time.
+Open an issue on this repository with the bug report or feature request form. Response time is not guaranteed.
 
-Include the following.
+Include these details.
 
-- App version and build (Tweaks > About), iOS version and device model.
-- How you installed it (AltStore, SideStore, Feather, RyukSign, FlareStore, Sideloadly, other).
+- App version, build number (Tweaks › About, or Settings on Apple TV), iOS or tvOS version and device model.
+- How you installed the app (AltStore, SideStore, Feather, RyukSign, FlareStore, Sideloadly, TrollStore or Other). Pick Other for atvloadly.
 - Steps to reproduce, what you expected and what happened.
-- The channel name, if the problem is with a public stream.
+- The channel name, if the issue involves a public stream.
+- For live watch time or reward issues, state whether you were signed in. On iPhone and iPad that is Sign in to Kick under Tweaks › Kick Account. On Apple TV it is the Account section in Settings.
 
-Never post passwords, tokens, cookies, client secrets, signed stream URLs, certificates or
-provisioning profiles. Check screenshots and diagnostic exports before sharing them. Local
-playback diagnostics are off by default and only leave your device when you share them.
+Review screenshots and diagnostic exports before posting. Never share passwords, tokens, cookies, client secrets, signed stream URLs, certificates or provisioning profiles. On iPhone and iPad, local playback diagnostics stay off by default. They leave your device only when you share them.
 
-For privacy questions see [PRIVACY.md](PRIVACY.md). For security problems, do not open a
-public issue. Follow [SECURITY.md](SECURITY.md).
+See [PRIVACY.md](PRIVACY.md) for privacy questions. Use [SECURITY.md](SECURITY.md) to report security issues privately.

@@ -49,8 +49,16 @@ public struct ChatReply: Hashable, Sendable {
     public func segments(thirdParty: EmoteIndex = .empty, kickEmotes: Bool = true) -> [ChatSegment] {
         EmoteParser.merged([.text("@\(username): ")] + EmoteParser.parse(content, thirdParty: thirdParty, kickEmotes: kickEmotes))
     }
+}
 
-    public var plainText: String { ChatSegment.plainText(segments()) }
+public struct ChatReplyTarget: Hashable, Sendable {
+    public let messageID: String
+    public let content: String
+    public let userID: Int?
+    public let username: String
+    public init(messageID: String, content: String, userID: Int?, username: String) {
+        self.messageID = messageID; self.content = content; self.userID = userID; self.username = username
+    }
 }
 
 public struct IncomingChat: Hashable, Sendable {
@@ -62,7 +70,6 @@ public struct IncomingChat: Hashable, Sendable {
     public let content: String
     public let reply: ChatReply?
     public let sentAt: Date
-    public var replyPreview: String? { reply?.plainText }
     public init(id: String, userID: Int?, username: String, colorHex: String?, badges: [KickChatEvent.Badge],
                 content: String, reply: ChatReply?, sentAt: Date) {
         self.id = id; self.userID = userID; self.username = username; self.colorHex = colorHex
@@ -73,7 +80,7 @@ public struct IncomingChat: Hashable, Sendable {
                   colorHex: e.sender.identity?.username_color, badges: e.sender.identity?.badges ?? [],
                   content: e.content,
                   reply: e.replies_to.map { ChatReply(username: $0.sender?.username, content: $0.content) },
-                  sentAt: ChatMessage.parseDate(e.created_at) ?? Date())
+                  sentAt: KickWebDate.parseISO8601(e.created_at) ?? Date())
     }
 }
 
@@ -83,6 +90,7 @@ public enum ChatStreamEvent: Hashable, Sendable {
     case userBanned(userID: Int?, username: String?)
     case cleared
     case system(id: String, text: String)
+    case roomUpdated
 }
 
 public struct ChatMessage: Identifiable, Hashable, Sendable {
@@ -95,31 +103,25 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public let replySegments: [ChatSegment]?
     public let sentAt: Date
     public let isSystem: Bool
+    public var content: String?
 
     public init(id: String, userID: Int? = nil, username: String, colorHex: String?, badges: [KickChatEvent.Badge],
-                segments: [ChatSegment], replySegments: [ChatSegment]? = nil, sentAt: Date = Date(), isSystem: Bool = false) {
+                segments: [ChatSegment], replySegments: [ChatSegment]? = nil, sentAt: Date = Date(), isSystem: Bool = false,
+                content: String? = nil) {
         self.id = id; self.userID = userID; self.username = username; self.colorHex = colorHex
         self.badges = badges; self.segments = segments; self.replySegments = replySegments
-        self.sentAt = sentAt; self.isSystem = isSystem
+        self.sentAt = sentAt; self.isSystem = isSystem; self.content = content
     }
 
-    public static func parseDate(_ s: String?) -> Date? {
-        guard let s else { return nil }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
-        f.formatOptions = [.withInternetDateTime]
-        return f.date(from: s)
+    public var replyTarget: ChatReplyTarget? {
+        guard !isSystem, let content else { return nil }
+        return ChatReplyTarget(messageID: id, content: content, userID: userID, username: username)
     }
 
     public init(_ c: IncomingChat, emotes: EmoteIndex = .empty, kickEmotes: Bool = true) {
         self.init(id: c.id, userID: c.userID, username: c.username, colorHex: c.colorHex, badges: c.badges,
                   segments: EmoteParser.parse(c.content, thirdParty: emotes, kickEmotes: kickEmotes),
-                  replySegments: c.reply?.segments(thirdParty: emotes, kickEmotes: kickEmotes), sentAt: c.sentAt)
-    }
-
-    public init(event: KickChatEvent, thirdParty: EmoteIndex = .empty) {
-        self.init(IncomingChat(webhook: event), emotes: thirdParty)
+                  replySegments: c.reply?.segments(thirdParty: emotes, kickEmotes: kickEmotes), sentAt: c.sentAt, content: c.content)
     }
 
     public static func system(id: String, text: String, at date: Date = Date()) -> ChatMessage {
@@ -158,6 +160,26 @@ public enum ChatSegment: Hashable, Sendable {
                 } else {
                     out.append(.emote(top, overlays: []))
                 }
+            }
+        }
+        return out
+    }
+}
+
+public enum ChatFlowToken: Identifiable, Hashable, Sendable {
+    case word(Int, String)
+    case emote(Int, ChatEmote, [ChatEmote])
+
+    public var id: Int { switch self { case .word(let i, _), .emote(let i, _, _): i } }
+
+    public static func tokens(_ segments: [ChatSegment]) -> [ChatFlowToken] {
+        var out: [ChatFlowToken] = []
+        for piece in ChatSegment.stacked(segments) {
+            switch piece {
+            case .text(let s):
+                for w in s.split(separator: " ", omittingEmptySubsequences: true) { out.append(.word(out.count, String(w))) }
+            case .emote(let base, let overlays):
+                out.append(.emote(out.count, base, overlays))
             }
         }
         return out

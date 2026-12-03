@@ -2,28 +2,20 @@
 
 ## Reporting a vulnerability
 
-Do not open a public issue for security problems. Use GitHub's private vulnerability
-reporting on this repository (Security > Report a vulnerability).
+Report security issues through GitHub's private vulnerability reporting on this repository (Security > Report a vulnerability).
 
-Include the app version and build, the affected component, the impact and a minimal
-reproduction. Do not include live credentials, other people's data, signed stream URLs,
-account cookies, private keys or provisioning profiles.
+Include the app version, build number, affected component, impact and a minimal reproduction. Never include live credentials, other people's data, signed stream URLs, account cookies, private keys or provisioning profiles.
 
-If a credential is exposed, revoke or rotate it with its issuer right away. Removing it from
-the source does not remove it from history, forks or build artifacts.
+If a credential is exposed, revoke or rotate it with its issuer right away. Removing it from source does not erase it from git history, forks or build artifacts.
 
 ## Scope
 
-- The app has no servers or accounts of its own. Kick sign-in happens on kick.com's own page
-  inside the app. Session cookies stay in the system web store on your device.
-- The IPA is distributed unsigned. You sign it with your own certificate or Apple ID.
+- Neither app has its own servers or accounts. On iPhone and iPad, Kick sign-in runs on kick.com's own page inside the app. Session cookies stay in the on-device WebKit store and go only to Kick. The live viewer token request can send those cookies and the session bearer token to `websockets.kick.com`. On Apple TV, sign-in uses Kick's QR link from your phone. The account token stays in the Apple TV Keychain and goes only to Kick for the viewer token, your profile, follows and chat. Signed out, both apps report live watch time anonymously.
+- IPAs ship unsigned so you can sign them with your own certificate or Apple ID.
 - There is no supported-version matrix. Fixes ship in the next build.
 
 ## CI and publication rules
 
-- CI runs on fresh GitHub-hosted runners with read-only repository access, commit-pinned
-  actions, no persisted checkout credentials, no repository secrets and no
-  `pull_request_target`. Pull request builds never publish artifacts.
-- The Amazon IVS SDK is downloaded from its public AWS distribution. It is checked against a pinned
-  SHA-256 and its Apple/Amazon signature. Its privacy manifest is preserved.
-- Never commit signing material, IPAs, logs with stream URLs or a shared OAuth client secret.
+- Build jobs run with read-only repository access, commit-pinned actions and disabled checkout credential persistence. Workflows use no repository secrets or `pull_request_target`. Failed pull request builds may upload build logs. Only manually started prerelease jobs receive `contents: write` to publish GitHub releases.
+- Build scripts fetch the Amazon IVS SDK from AWS's public distribution. They verify its pinned SHA-256 checksum and Apple/Amazon signature. The iPhone and iPad package keeps the SDK's privacy manifest.
+- Never commit signing material, IPAs, logs containing stream URLs or a shared OAuth client secret.

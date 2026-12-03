@@ -48,7 +48,8 @@ public enum KickWebEndpoint {
         c.queryItems = [URLQueryItem(name: "sort", value: sort)] + (cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
         return c.url!
     }
-    public static func video(uuid: String) -> URL { site.appendingPathComponent("api/v1/video/\(uuid)") }
+    public static func recordings(channelID: Int) -> URL { webAPI.appendingPathComponent("v1/channels/\(channelID)/videos") }
+    public static func recording(channelID: Int, id: String) -> URL { webAPI.appendingPathComponent("v1/channels/\(channelID)/videos/\(id)") }
     public static func subcategories(page: Int, limit: Int = BrowseGrid.pageSize) -> URL {
         var c = URLComponents(url: site.appendingPathComponent("api/v1/subcategories"), resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "page", value: "\(page)"), URLQueryItem(name: "limit", value: "\(limit)")]
@@ -137,7 +138,7 @@ public final class KickWebClient: @unchecked Sendable {
         catch { throw KickWebError.offline(error.localizedDescription) }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw status == 404 ? KickWebError.notFound : KickWebError.blocked(status: status) }
-        guard let sets = KickEmoteSets.parse(data) else { throw KickWebError.blocked(status: status) }
+        guard let sets = KickEmoteSets.parse(data, slug: slug) else { throw KickWebError.blocked(status: status) }
         return sets
     }
 
@@ -146,7 +147,31 @@ public final class KickWebClient: @unchecked Sendable {
         try await get(KickWebEndpoint.channelLivestream(slug), as: WebChannelLivestream.self).data
     }
     public func videos(_ slug: String) async throws -> [WebVideo] { try await get(KickWebEndpoint.videos(slug), as: [WebVideo].self) }
-    public func video(uuid: String) async throws -> WebVideoDetail { try await get(KickWebEndpoint.video(uuid: uuid), as: WebVideoDetail.self) }
+    public func vods(_ slug: String) async throws -> [VODItem] { try await videos(slug).filter(\.isFinishedVOD).map(VODItem.init) }
+    public func liveRecordingURL(channelID: Int, startedAt: Date?) async throws -> URL {
+        let live = try await get(KickWebEndpoint.recordings(channelID: channelID), as: WebRecordingList.self).data.filter { $0.is_live == true }
+        let pick = startedAt.flatMap { s in live.min { abs(($0.startedAt ?? .distantPast).timeIntervalSince(s)) < abs(($1.startedAt ?? .distantPast).timeIntervalSince(s)) } } ?? live.first
+        guard let pick else { throw KickWebError.notFound }
+        let detail = try await get(KickWebEndpoint.recording(channelID: channelID, id: pick.id), as: WebRecordingDetail.self).data
+        guard let url = detail.recordingURL else { throw KickWebError.notFound }
+        return url
+    }
+
+    public func recordingURL(for vod: VODItem, channelID: Int) async throws -> URL {
+        if let u = vod.sourceURL, u.scheme == "https" || u.scheme == "http" { return u }
+        let rows = try await get(KickWebEndpoint.recordings(channelID: channelID), as: WebRecordingList.self).data
+        let match: [WebRecording]
+        if let start = vod.startedAt {
+            let byTime = rows.filter { r in r.startedAt.map { abs($0.timeIntervalSince(start)) <= 2 } ?? false }
+            match = byTime.count > 1 ? byTime.filter { $0.title == vod.title } : byTime
+        } else {
+            match = rows.filter { $0.title == vod.title }
+        }
+        guard match.count == 1 else { throw KickWebError.notFound }
+        let detail = try await get(KickWebEndpoint.recording(channelID: channelID, id: match[0].id), as: WebRecordingDetail.self).data
+        guard let url = detail.recordingURL else { throw KickWebError.notFound }
+        return url
+    }
     public func clips(_ slug: String, cursor: String? = nil) async throws -> WebClipPage { try await get(KickWebEndpoint.clips(slug, cursor: cursor), as: WebClipPage.self) }
     public func categories(page: Int) async throws -> WebSubcategoryPage { try await get(KickWebEndpoint.subcategories(page: page), as: WebSubcategoryPage.self) }
     public func livestreams(categoryID: Int? = nil, cursor: String? = nil) async throws -> WebLivestreamList {

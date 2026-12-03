@@ -2,7 +2,7 @@ import Foundation
 import KickUnblockCore
 
 @MainActor
-final class SevenTVEventClient: SevenTVEventStream {
+final class SevenTVEventClient {
     var onEvent: ((SevenTVEvent) -> Void)?
     private var wanted: Set<SevenTVSubscription> = []
     private var active: Set<SevenTVSubscription> = []

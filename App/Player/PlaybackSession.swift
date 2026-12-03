@@ -3,12 +3,10 @@ import AVKit
 import MediaPlayer
 import SwiftUI
 import KickUnblockCore
-#if canImport(AmazonIVSPlayer)
-import AmazonIVSPlayer
-#endif
 #if !canImport(AmazonIVSPlayer)
 #error("Amazon IVS Player SDK required for live playback: run python3 Scripts/release_dependencies.py")
 #endif
+import AmazonIVSPlayer
 
 struct NowPlaying: Equatable {
     enum Kind: Equatable { case live, vod, clip }
@@ -27,6 +25,7 @@ struct NowPlaying: Equatable {
     var vodReplay: VODChatReplayTarget? = nil
     var liveStartedAt: Date? = nil
     var liveBroadcastID: Int? = nil
+    var liveStreamID: Int? = nil
 }
 
 @MainActor
@@ -34,13 +33,8 @@ final class PlaybackSession: NSObject, ObservableObject {
     enum Presentation { case closed, full, mini }
 
     @Published private(set) var player = AVPlayer()
-    #if canImport(AmazonIVSPlayer)
     @Published private(set) var ivsPlayer = IVSPlayer()
     private var ivsTimeObserver: Any?
-    static let ivsAvailable = true
-    #else
-    static let ivsAvailable = false
-    #endif
     @Published private(set) var liveEngine: LiveEngine? {
         didSet {
             guard liveEngine != oldValue else { return }
@@ -56,15 +50,16 @@ final class PlaybackSession: NSObject, ObservableObject {
     @Published private(set) var liveNotice: String?
     private var baselineDelay: Double?
     private var recordingURL: URL?
-    private var recordingBroadcastID: Int?
+    private var recordingKey: String?
     private var pendingRecording: (url: URL, time: Double)?
     private var recordingTask: Task<Void, Never>?
     private var recordingEndReloads = 0
     private var lastLiveLatency: Double?
     private var pausedLiveElapsed: Double?
     @Published var presentation: Presentation = .closed { didSet { updateIdleTimer() } }
-    @Published private(set) var nowPlaying: NowPlaying?
-    @Published private(set) var isPlaying = false
+    @Published private(set) var nowPlaying: NowPlaying? { didSet { if nowPlaying != oldValue { updatePresence() } } }
+    var presence = KickViewerPresence()
+    @Published private(set) var isPlaying = false { didSet { if isPlaying != oldValue { updatePresence() } } }
     @Published private(set) var stats = StreamStats()
     @Published private(set) var hideVideo = false
     @Published private(set) var isHoldingFrame = false
@@ -153,7 +148,6 @@ final class PlaybackSession: NSObject, ObservableObject {
                 self.updateNowPlayingProgress()
             }
         }
-        #if canImport(AmazonIVSPlayer)
         ivsPlayer.delegate = self
         let observedIVSPlayer = ivsPlayer
         ivsTimeObserver = ivsPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak observedIVSPlayer] t in
@@ -165,7 +159,6 @@ final class PlaybackSession: NSObject, ObservableObject {
                 self.refreshTimeline()
             }
         }
-        #endif
     }
 
     // MARK: tweaks
@@ -218,7 +211,6 @@ final class PlaybackSession: NSObject, ObservableObject {
     }
 
     private func applyLiveQuality() {
-        #if canImport(AmazonIVSPlayer)
         guard usesIVS else { return }
         let qualities = ivsPlayer.qualities
         liveQualities = qualities.map(Self.rendition)
@@ -241,16 +233,23 @@ final class PlaybackSession: NSObject, ObservableObject {
         case .pending:
             hideVideo = false
         }
-        #endif
     }
 
-    #if canImport(AmazonIVSPlayer)
     private static func rendition(_ q: IVSQuality) -> LiveRendition {
         LiveRendition(name: q.name, bitrate: q.bitrate, width: q.width, height: q.height, framerate: Double(q.framerate))
     }
-    #endif
 
     // MARK: playback
+
+    private func updatePresence() {
+        let presence = presence
+        guard isPlaying, let item = nowPlaying, item.kind == .live, let channel = item.chat?.channelID else {
+            Task { await presence.stop() }
+            return
+        }
+        let livestream = item.liveStreamID ?? item.liveBroadcastID
+        Task { await presence.start(channelID: channel, livestreamID: livestream) }
+    }
 
     func play(_ item: NowPlaying) {
         if presentation == .mini, let current = nowPlaying, isSameStream(current, item) {
@@ -303,7 +302,7 @@ final class PlaybackSession: NSObject, ObservableObject {
         pendingRecording = nil
         nowPlaying = item
         let engine: LiveEngine? = item.kind == .live
-            ? (recording != nil ? .recording : LiveEnginePolicy.engine(sdkAvailable: Self.ivsAvailable, airPlayActive: airPlayRouteActive)) : nil
+            ? (recording != nil ? .recording : LiveEnginePolicy.engine(airPlayActive: airPlayRouteActive)) : nil
         if sameItem, let current = liveEngine, let engine, current != engine || engine == .recording { holdFrame() }
         liveEngine = engine
         errorText = nil
@@ -381,7 +380,6 @@ final class PlaybackSession: NSObject, ObservableObject {
         liveQualities = []; activeLiveQuality = nil; hideVideo = false
         baselineDelay = nil
         sdkLiveLatency = nil
-        #if canImport(AmazonIVSPlayer)
         ivsLoadGeneration = generation
         ivsLoadedURL = url
         ivsPlayer.setLiveLowLatencyEnabled(true)
@@ -389,41 +387,32 @@ final class PlaybackSession: NSObject, ObservableObject {
         ivsPlayer.setRebufferToLive(LiveEdgePolicy.rebufferToLive(userRewound: false))
         ivsPlayer.setNetworkRecoveryMode(.resume)
         ivsPlayer.load(url)
-        #endif
         startStats()
         updateNowPlayingProgress()
     }
 
     private func stopIVS() {
-        #if canImport(AmazonIVSPlayer)
         guard ivsLoadGeneration != nil else { return }
         ivsLoadGeneration = nil
         ivsLoadedURL = nil
         ivsPlayer.pause()
         ivsPlayer.load(nil)
-        #endif
         liveQualities = []; activeLiveQuality = nil
     }
 
     private var engineFailed: Bool {
-        #if canImport(AmazonIVSPlayer)
         if usesIVS { return ivsPlayer.error != nil }
-        #endif
         return player.currentItem?.status == .failed
     }
 
     private func enginePause() {
-        #if canImport(AmazonIVSPlayer)
         ivsPlayer.pause()
-        #endif
         player.pause()
     }
 
     private func enginePlay(atRate rate: Float) {
         guard canStartPlayback else { return }
-        #if canImport(AmazonIVSPlayer)
         if usesIVS { ivsPlayer.play(); return }
-        #endif
         player.playImmediately(atRate: rate)
     }
 
@@ -437,9 +426,7 @@ final class PlaybackSession: NSObject, ObservableObject {
 
     private func applyMute() {
         player.isMuted = isMuted
-        #if canImport(AmazonIVSPlayer)
         ivsPlayer.muted = isMuted
-        #endif
     }
 
     func togglePlay() {
@@ -467,8 +454,8 @@ final class PlaybackSession: NSObject, ObservableObject {
         objectWillChange.send()
         recoveryPolicy.setPlaybackWanted(true)
         airPlayRouteActive = Self.routeIsAirPlay()
-        let needsRouteReload = isLive && Self.ivsAvailable && nowPlaying?.streamURL != nil
-            && !inRecording && LiveEnginePolicy.engine(sdkAvailable: true, airPlayActive: airPlayRouteActive) != liveEngine
+        let needsRouteReload = isLive && nowPlaying?.streamURL != nil
+            && !inRecording && LiveEnginePolicy.engine(airPlayActive: airPlayRouteActive) != liveEngine
         if needsAudioReload || needsRouteReload, let np = nowPlaying {
             needsAudioReload = false
             if inRecording, let url = recordingURL {
@@ -657,7 +644,6 @@ final class PlaybackSession: NSObject, ObservableObject {
     }
 
     private func refreshIVSTimeline() {
-        #if canImport(AmazonIVSPlayer)
         guard ivsLoadGeneration == loadGeneration else { return }
         let playing = ivsPlayer.state == .playing
         let delay = LiveViewerDelay.seconds(nowUTC: Date().timeIntervalSince1970, syncTime: ivsPlayer.syncTime.seconds)
@@ -665,7 +651,6 @@ final class PlaybackSession: NSObject, ObservableObject {
         if scrubRange != nil { scrubRange = nil }
         if duration != 0 { duration = 0 }
         if playing, isRejoiningLive, !scrubUI.isInteracting { isRejoiningLive = false }
-        #endif
     }
 
     nonisolated static func fetchPlaylistText(_ url: URL) async -> String? {
@@ -765,6 +750,7 @@ final class PlaybackSession: NSObject, ObservableObject {
             guard !Task.isCancelled, self.nowPlaying?.channelSlug == np.channelSlug else { return }
             guard let url else {
                 self.scrubUI.complete(held)
+                if self.recoveryPolicy.wantsPlayback { self.enginePlay(atRate: 1) }
                 self.liveNotice = "Rewind isn't available for this stream yet."
                 Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -788,11 +774,12 @@ final class PlaybackSession: NSObject, ObservableObject {
     }
 
     private func recordingSource(for np: NowPlaying) async -> URL? {
-        if let url = recordingURL, recordingBroadcastID == np.liveBroadcastID { return url }
-        guard let videos = try? await KickWebClient().videos(np.channelSlug),
-              let url = LiveRewind.recordingURL(in: videos, broadcastID: np.liveBroadcastID) else { return nil }
+        let key = "\(np.channelSlug.lowercased())|\(np.liveBroadcastID.map(String.init) ?? "")|\(np.liveStartedAt?.timeIntervalSince1970 ?? 0)"
+        if let url = recordingURL, recordingKey == key { return url }
+        guard let channelID = np.chat?.channelID,
+              let url = try? await KickWebClient().liveRecordingURL(channelID: channelID, startedAt: np.liveStartedAt) else { return nil }
         recordingURL = url
-        recordingBroadcastID = np.liveBroadcastID
+        recordingKey = key
         return url
     }
 
@@ -844,7 +831,7 @@ final class PlaybackSession: NSObject, ObservableObject {
         loadGeneration &+= 1; seekGeneration &+= 1
         liveClock = nil; isRejoiningLive = false; userRewoundLive = false
         recordingTask?.cancel(); recordingTask = nil
-        pendingRecording = nil; recordingURL = nil; recordingBroadcastID = nil; pausedLiveElapsed = nil
+        pendingRecording = nil; recordingURL = nil; recordingKey = nil; pausedLiveElapsed = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         stopIVS()
@@ -858,6 +845,7 @@ final class PlaybackSession: NSObject, ObservableObject {
         artworkTask?.cancel(); artworkTask = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         updateIdleTimer()
+        AudioSession.deactivate()
     }
 
     func registerPiP(_ controller: AVPictureInPictureController, owner: PlayerHostView) {
@@ -911,8 +899,8 @@ final class PlaybackSession: NSObject, ObservableObject {
             guard active != self.airPlayRouteActive else { return }
             self.airPlayRouteActive = active
             guard !self.needsAudioReload, self.canStartPlayback,
-                  self.isLive, let np = self.nowPlaying, np.streamURL != nil, Self.ivsAvailable,
-                  !self.inRecording && LiveEnginePolicy.engine(sdkAvailable: true, airPlayActive: active) != self.liveEngine else { return }
+                  self.isLive, let np = self.nowPlaying, np.streamURL != nil,
+                  !self.inRecording && LiveEnginePolicy.engine(airPlayActive: active) != self.liveEngine else { return }
             self.isRejoiningLive = true
             self.beginLoad(np, resumeAt: nil)
         }
@@ -957,8 +945,8 @@ final class PlaybackSession: NSObject, ObservableObject {
                 return
             }
             airPlayRouteActive = Self.routeIsAirPlay()
-            if isLive, Self.ivsAvailable, np.streamURL != nil,
-               !inRecording && LiveEnginePolicy.engine(sdkAvailable: true, airPlayActive: airPlayRouteActive) != liveEngine {
+            if isLive, np.streamURL != nil,
+               !inRecording && LiveEnginePolicy.engine(airPlayActive: airPlayRouteActive) != liveEngine {
                 isRejoiningLive = true
                 beginLoad(np, resumeAt: nil)
                 return
@@ -985,12 +973,10 @@ final class PlaybackSession: NSObject, ObservableObject {
         rateObs?.invalidate(); rateObs = nil
         player.replaceCurrentItem(with: nil)
         stopIVS()
-        #if canImport(AmazonIVSPlayer)
         ivsPlayer.delegate = nil
         if let ivsTimeObserver { ivsPlayer.removeTimeObserver(ivsTimeObserver) }
         ivsTimeObserver = nil
         ivsPlayer = IVSPlayer()
-        #endif
         player = AVPlayer()
         applyMute()
         installEngineObservers()
@@ -1057,7 +1043,6 @@ final class PlaybackSession: NSObject, ObservableObject {
     }
 
     private func sampleIVSStats() {
-        #if canImport(AmazonIVSPlayer)
         guard ivsLoadGeneration == loadGeneration else { return }
         let p = ivsPlayer
         let mediaTime = p.position.seconds
@@ -1080,7 +1065,6 @@ final class PlaybackSession: NSObject, ObservableObject {
         s.liveLatency = LiveViewerDelay.seconds(nowUTC: Date().timeIntervalSince1970, syncTime: p.syncTime.seconds)
         sdkLiveLatency = LiveEdgePolicy.measuredDelay(p.liveLatency.seconds)
         if s != stats { stats = s }
-        #endif
     }
 
     // MARK: lock screen
@@ -1089,9 +1073,7 @@ final class PlaybackSession: NSObject, ObservableObject {
         guard nowPlaying != nil, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         var advancing = player.timeControlStatus == .playing
         var rate = Double(player.rate)
-        #if canImport(AmazonIVSPlayer)
         if usesIVS { advancing = ivsLoadGeneration == loadGeneration && ivsPlayer.state == .playing; rate = 1 }
-        #endif
         let progress = NowPlayingProgress(isLive: isLive, advancing: advancing,
             playbackAllowed: canStartPlayback && !needsAudioReload && !isLoadingItem && !isRecoveringLive && !isSeekingItem,
             engineRate: rate, position: currentTime, duration: duration > 0 ? duration : nowPlaying?.knownDuration)
@@ -1152,7 +1134,6 @@ final class PlaybackSession: NSObject, ObservableObject {
     }
 }
 
-#if canImport(AmazonIVSPlayer)
 extension PlaybackSession: IVSPlayer.Delegate {
     nonisolated func player(_ player: IVSPlayer, didChangeState state: IVSPlayer.State) {
         MainActor.assumeIsolated { self.ivsStateChanged(state, player: player) }
@@ -1215,7 +1196,6 @@ extension PlaybackSession {
         updateNowPlayingProgress()
     }
 }
-#endif
 
 extension PlaybackSession: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {

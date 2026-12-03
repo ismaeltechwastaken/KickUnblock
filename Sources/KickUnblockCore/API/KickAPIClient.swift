@@ -29,12 +29,6 @@ public struct KickAPIClient: Sendable {
         return env.data
     }
 
-    public func channels(broadcasterIDs: [Int]) async throws -> [KickChannel] {
-        let q = broadcasterIDs.map { URLQueryItem(name: "broadcaster_user_id", value: String($0)) }
-        let env: KickEnvelope<[KickChannel]> = try await get("/public/v1/channels", q)
-        return env.data
-    }
-
     public func livestreams(categoryIDs: [Int] = [], languages: [String] = [],
                             limit: Int = 25, cursor: String? = nil) async throws -> KickPage<KickLivestream> {
         try await get("/public/v2/livestreams", Self.livestreamsQuery(categoryIDs: categoryIDs, languages: languages, limit: limit, cursor: cursor))
@@ -48,17 +42,6 @@ public struct KickAPIClient: Sendable {
         return q
     }
 
-    public func liveStreams(forUserIDs ids: [Int]) async throws -> [KickLivestream] {
-        guard !ids.isEmpty else { return [] }
-        var out: [KickLivestream] = []
-        for chunk in stride(from: 0, to: ids.count, by: 100).map({ Array(ids[$0..<min($0 + 100, ids.count)]) }) {
-            let env: KickEnvelope<[KickLivestream]> = try await get("/public/v1/users/livestreams",
-                                                                   chunk.map { .init(name: "user_id", value: String($0)) })
-            out += env.data
-        }
-        return out
-    }
-
     public func categories(name: String? = nil, tag: String? = nil, limit: Int? = nil, cursor: String? = nil) async throws -> KickPage<KickCategory> {
         var q: [URLQueryItem] = []
         if let name { q.append(.init(name: "name", value: name)) }
@@ -66,11 +49,6 @@ public struct KickAPIClient: Sendable {
         if let limit { q.append(.init(name: "limit", value: String(limit))) }
         if let cursor { q.append(.init(name: "cursor", value: cursor)) }
         return try await get("/public/v2/categories", q)
-    }
-
-    public func category(id: Int) async throws -> KickCategory {
-        let env: KickEnvelope<KickCategory> = try await get("/public/v1/categories/\(id)", [])
-        return env.data
     }
 
     public func currentUser() async throws -> KickUser? {

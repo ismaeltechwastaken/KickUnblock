@@ -113,28 +113,43 @@ struct EmoteView: View {
     let animate: Bool
     private struct Loaded { let key: String; let data: Data?; let still: UIImage }
     @State private var loaded: Loaded?
+    @State private var failedKey: String?
+    private var key: String { EmoteCacheKey.make(url: url, provider: provider) }
+
+    init(name: String, url: URL, provider: EmoteProvider, height: Double, animate: Bool) {
+        self.name = name; self.url = url; self.provider = provider; self.height = height; self.animate = animate
+        let key = EmoteCacheKey.make(url: url, provider: provider)
+        _loaded = State(initialValue: EmoteDataCache.shared.cached(key: key).map { Loaded(key: key, data: $0.data, still: $0.still) })
+    }
+
+    private var current: Loaded? { loaded?.key == key ? loaded : nil }
 
     private var width: Double {
-        guard let s = loaded?.still.size, s.height > 0 else { return height }
+        guard let s = current?.still.size, s.height > 0 else { return height }
         return min(height * Double(s.width / s.height), height * 4)
     }
 
     var body: some View {
         Group {
-            if let loaded {
-                AnimatedEmoteView(data: loaded.data, cacheKey: loaded.key, still: loaded.still, animate: animate)
+            if let current {
+                AnimatedEmoteView(data: current.data, cacheKey: current.key, still: current.still, animate: animate)
                     .frame(width: width, height: height)
-            } else {
+            } else if failedKey == key {
                 Text(name).foregroundStyle(.kuSecondary)
+            } else {
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.06)).frame(width: height, height: height)
             }
         }
         .accessibilityLabel(name)
-        .task(id: url) {
-            let url = url, key = EmoteCacheKey.make(url: url, provider: provider)
+        .task(id: key) {
+            let url = url, key = key
+            if let c = EmoteDataCache.shared.cached(key: key), loaded?.key != key { loaded = Loaded(key: key, data: c.data, still: c.still) }
+            if loaded?.key == key, loaded?.data != nil { return }
             let data = await EmoteDataCache.shared.data(for: url, key: key)
             let still = await EmoteDataCache.shared.still(for: url, key: key)
             guard !Task.isCancelled else { return }
             loaded = still.map { Loaded(key: key, data: data, still: $0) }
+            failedKey = still == nil ? key : nil
         }
     }
 }
@@ -184,5 +199,13 @@ struct FlowLayout: Layout {
             }
             y += line.height + lineSpacing
         }
+    }
+}
+
+extension UIImage {
+    func scaled(toHeight h: Double) -> UIImage {
+        guard size.height > 0 else { return self }
+        let w = size.width * h / size.height
+        return UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in draw(in: CGRect(x: 0, y: 0, width: w, height: h)) }
     }
 }

@@ -18,7 +18,6 @@ public struct EmoteDecodeAdmission: Sendable {
         self.maxBytes = max(0, maxBytes)
     }
     public var activeBytes: Int { entries.values.reduce(0) { $0 + $1.bytes } }
-    public var activeCount: Int { entries.count }
     public mutating func admit(key: String, bytes: Int, consumer: UUID) -> Lease? {
         if var entry = entries[key] {
             guard !entry.consumers.isEmpty else { return nil }
