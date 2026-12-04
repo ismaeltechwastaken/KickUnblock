@@ -106,7 +106,7 @@ jobs:
           link="commits/$TAG"
           if [ -n "$prev" ] && gh api "repos/$GITHUB_REPOSITORY/compare/$prev...$GITHUB_SHA" >/dev/null 2>&1; then link="compare/$prev...$TAG"; fi
           printf '\n**Full Changelog**: %s/%s/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$link" >> notes.md
-          title="KickUnblockTV Build $(jq -r .buildVersion release.json)"
+          title="KickUnblockTV $(jq -r .version release.json) Build $(jq -r .buildVersion release.json)"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "$title" --notes-file notes.md \
             "$(jq -r .asset release.json)" release.json SHA256SUMS KickUnblockTV.app.dSYM.zip
